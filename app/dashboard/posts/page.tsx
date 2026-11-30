@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { useDemoMode } from "@/components/demo-mode-context";
 import {
   Layers,
   PlusCircle,
@@ -20,11 +21,18 @@ import {
 } from "lucide-react";
 
 export default function PostsManagementPage() {
+  const { isDemoMode } = useDemoMode();
   const [posts, setPosts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [platformFilter, setPlatformFilter] = useState("ALL");
+  const [publishConfirm, setPublishConfirm] = useState<{
+    postId: string;
+    platforms: string[];
+    captionPreview: string;
+    accountHandles: string[];
+  } | null>(null);
 
   useEffect(() => {
     fetchPosts();

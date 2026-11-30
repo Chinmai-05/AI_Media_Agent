@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Zap,
   Info,
+  Send,
 } from "lucide-react";
 
 export default function SocialAccountsPage() {
@@ -21,10 +22,27 @@ export default function SocialAccountsPage() {
   const [selectedPlatform, setSelectedPlatform] = useState("INSTAGRAM");
   const [customHandle, setCustomHandle] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [telegramStatus, setTelegramStatus] = useState<{
+    configured: boolean;
+    channelId: string | null;
+  } | null>(null);
 
   useEffect(() => {
     fetchAccounts();
+    fetchTelegramStatus();
   }, []);
+
+  const fetchTelegramStatus = async () => {
+    try {
+      const res = await fetch("/api/telegram/publish");
+      if (res.ok) {
+        const data = await res.json();
+        setTelegramStatus({ configured: data.configured, channelId: data.channelId ?? null });
+      }
+    } catch {
+      setTelegramStatus({ configured: false, channelId: null });
+    }
+  };
 
   const fetchAccounts = async () => {
     setLoading(true);
@@ -227,6 +245,68 @@ export default function SocialAccountsPage() {
             </div>
           );
         })}
+      </div>
+
+      {/* Telegram Channel Card — env-var config, not OAuth */}
+      <div className="mt-2">
+        <div className="text-xs font-bold text-foreground uppercase tracking-wider mb-3 flex items-center gap-2">
+          <Send className="w-3.5 h-3.5 text-sky-500" />
+          Bot-Configured Channels
+        </div>
+        <div
+          className={`p-6 rounded-2xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 ${
+            telegramStatus?.configured
+              ? "border-sky-500/30 bg-sky-500/5"
+              : "border-border/60 bg-muted/10"
+          }`}
+        >
+          <div className="flex items-start gap-4">
+            <div className="w-10 h-10 rounded-xl bg-[#229ED9] flex items-center justify-center shrink-0">
+              <Send className="w-5 h-5 text-white" />
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-foreground text-sm">Telegram Channel</span>
+                {telegramStatus?.configured ? (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                    <CheckCircle2 className="w-3 h-3" /> Configured
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                    Not Configured
+                  </span>
+                )}
+              </div>
+              {telegramStatus?.configured ? (
+                <p className="text-xs text-muted-foreground">
+                  Publishing to channel{" "}
+                  <span className="font-mono font-semibold text-sky-600 dark:text-sky-400">
+                    {telegramStatus.channelId}
+                  </span>
+                  {" "}via Bot API. Use the{" "}
+                  <span className="font-semibold">Publish to Telegram</span> button in the Post Composer.
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Set{" "}
+                  <code className="font-mono text-[11px] bg-muted px-1 py-0.5 rounded">TELEGRAM_BOT_TOKEN</code>
+                  {" "}and{" "}
+                  <code className="font-mono text-[11px] bg-muted px-1 py-0.5 rounded">TELEGRAM_CHANNEL_ID</code>
+                  {" "}in your <code className="font-mono text-[11px] bg-muted px-1 py-0.5 rounded">.env.local</code> file
+                  to enable direct channel publishing.
+                  Create a bot via <span className="font-semibold">@BotFather</span> on Telegram,
+                  add it as Admin to your channel, then paste the credentials.
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            onClick={fetchTelegramStatus}
+            className="shrink-0 px-3 py-1.5 rounded-lg border border-border hover:bg-muted text-xs font-semibold flex items-center gap-1.5 transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          </button>
+        </div>
       </div>
 
       {/* CONNECT CHANNEL MODAL */}

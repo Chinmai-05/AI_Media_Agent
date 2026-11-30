@@ -33,14 +33,14 @@ async function main() {
   const user = await prisma.user.create({
     data: {
       email: "demo@social.ai",
-      name: "Arjun Mehta",
+      name: "darshan",
       passwordHash,
       role: "ADMIN",
       avatarUrl: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&q=80",
     },
   });
 
-  // 2. Create Workspace
+  // 2. Create Workspace (demoMode: true is the safe default for new installations)
   const workspace = await prisma.workspace.create({
     data: {
       name: "Brew Haven Cafe",
@@ -50,6 +50,7 @@ async function main() {
       preferredDays: "MON,TUE,WED,THU,FRI,SAT,SUN",
       preferredTimeSlots: "09:30,13:00,17:30,20:00",
       maxPostsPerDay: 4,
+      demoMode: true, // DEMO MODE is the default for safety
     },
   });
 
@@ -218,6 +219,8 @@ async function main() {
       targetPlatforms: "INSTAGRAM,FACEBOOK,X",
       scheduledAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
       publishedAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
+      isDemo: true,
+      mode: "DEMO",
     },
   });
 
@@ -236,6 +239,7 @@ async function main() {
       status: "PUBLISHED",
       publishedAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
       externalPostId: "ig_demo_9823101",
+      isDemo: true,
     },
   });
 
@@ -264,6 +268,8 @@ async function main() {
       status: "SCHEDULED",
       targetPlatforms: "LINKEDIN,INSTAGRAM",
       scheduledAt: tomorrow,
+      isDemo: true,
+      mode: "DEMO",
     },
   });
 
@@ -280,6 +286,7 @@ async function main() {
       hashtags: "#RemoteWork #BangaloreStartups #WorkplaceWellness #CommunitySpaces",
       mediaUrls: media2.storageUrl,
       status: "SCHEDULED",
+      isDemo: true,
     },
   });
 
@@ -288,6 +295,7 @@ async function main() {
       postId: scheduledPost.id,
       runAt: tomorrow,
       status: "QUEUED",
+      mode: "DEMO",
     },
   });
 
@@ -300,6 +308,8 @@ async function main() {
       content: "Freshly baked almond croissants paired with our signature Brazilian roast cappuccino. Coming this Saturday morning.",
       status: "DRAFT",
       targetPlatforms: "INSTAGRAM,FACEBOOK",
+      isDemo: true,
+      mode: "DEMO",
     },
   });
 
@@ -316,6 +326,7 @@ async function main() {
       hashtags: "#CroissantLove #BengaluruFoodies #WeekendBrunch",
       mediaUrls: media3.storageUrl,
       status: "DRAFT",
+      isDemo: true,
     },
   });
 
@@ -329,6 +340,8 @@ async function main() {
       status: "FAILED",
       targetPlatforms: "X",
       scheduledAt: new Date(Date.now() - 4 * 60 * 60 * 1000),
+      isDemo: true,
+      mode: "DEMO",
     },
   });
 

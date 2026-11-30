@@ -29,30 +29,30 @@ export default function OnboardingPage() {
 
   // Form State
   const [personal, setPersonal] = useState({
-    name: "Arjun Mehta",
+    name: "",
     role: "Founder / Owner",
-    organizationName: "Brew Haven Cafe",
+    organizationName: "",
   });
 
   const [business, setBusiness] = useState({
-    businessName: "Brew Haven Cafe",
-    industry: "Cafe & Hospitality",
-    website: "https://brewhaven.example.com",
-    description: "An artisanal specialty coffee roastery and community cafe in Indiranagar, Bengaluru. We serve single-origin brews, fresh bakery bakes, and provide high-speed WiFi for remote creators.",
-    targetAudience: "College students, software engineers, digital creators, and young professionals aged 18-35",
-    location: "Indiranagar, Bengaluru, Karnataka, India",
+    businessName: "",
+    industry: "",
+    website: "",
+    description: "",
+    targetAudience: "",
+    location: "",
     timezone: "Asia/Kolkata",
     preferredLanguage: "English",
-    marketingObjectives: "Drive weekend footfall, promote seasonal cold brews, build local community engagement",
+    marketingObjectives: "",
   });
 
   const [brand, setBrand] = useState({
     brandColors: "#6366F1,#D97706,#10B981,#1E1B4B",
     brandTone: "Friendly, modern, and energetic",
-    writingStyle: "Warm, conversational, and craft-focused",
-    preferredHashtags: "#BrewHavenCafe, #BengaluruCoffee, #SpecialtyRoast, #WorkCafe",
-    wordsToAvoid: "instant coffee, powdered beans, cheap",
-    ctaStyle: "Drop by our cafe or tap link in bio to view today's special pour",
+    writingStyle: "",
+    preferredHashtags: "",
+    wordsToAvoid: "",
+    ctaStyle: "",
   });
 
   const [selectedAccounts, setSelectedAccounts] = useState<string[]>([
@@ -83,6 +83,7 @@ export default function OnboardingPage() {
         body: JSON.stringify({
           name: personal.name,
           ...business,
+          businessName: business.businessName || personal.organizationName,
           ...brand,
           preferredDays: preferences.preferredDays,
           preferredTimeSlots: preferences.preferredTimeSlots,
@@ -152,6 +153,7 @@ export default function OnboardingPage() {
                   type="text"
                   value={personal.name}
                   onChange={(e) => setPersonal({ ...personal, name: e.target.value })}
+                  placeholder="e.g. Alex Morgan"
                   className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm focus:ring-2 focus:ring-primary focus:outline-none"
                 />
               </div>
@@ -180,7 +182,12 @@ export default function OnboardingPage() {
                 <input
                   type="text"
                   value={personal.organizationName}
-                  onChange={(e) => setPersonal({ ...personal, organizationName: e.target.value })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPersonal({ ...personal, organizationName: val });
+                    setBusiness((prev) => ({ ...prev, businessName: val }));
+                  }}
+                  placeholder="e.g. Acme Studio"
                   className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm focus:ring-2 focus:ring-primary focus:outline-none"
                 />
               </div>
@@ -212,6 +219,7 @@ export default function OnboardingPage() {
                     onChange={(e) => setBusiness({ ...business, industry: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm focus:ring-2 focus:ring-primary focus:outline-none"
                   >
+                    <option value="">Select industry...</option>
                     <option>Cafe & Hospitality</option>
                     <option>Restaurant & Food</option>
                     <option>E-Commerce & Retail</option>
@@ -229,6 +237,7 @@ export default function OnboardingPage() {
                     type="text"
                     value={business.location}
                     onChange={(e) => setBusiness({ ...business, location: e.target.value })}
+                    placeholder="e.g. Bengaluru, India or New York, USA"
                     className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm focus:ring-2 focus:ring-primary focus:outline-none"
                   />
                 </div>
@@ -242,6 +251,7 @@ export default function OnboardingPage() {
                   rows={3}
                   value={business.description}
                   onChange={(e) => setBusiness({ ...business, description: e.target.value })}
+                  placeholder="Describe what your business offers, your values, and what makes you unique..."
                   className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm focus:ring-2 focus:ring-primary focus:outline-none leading-relaxed"
                 />
               </div>
@@ -254,6 +264,7 @@ export default function OnboardingPage() {
                   type="text"
                   value={business.targetAudience}
                   onChange={(e) => setBusiness({ ...business, targetAudience: e.target.value })}
+                  placeholder="e.g. Tech professionals, creative founders aged 20-40"
                   className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm focus:ring-2 focus:ring-primary focus:outline-none"
                 />
               </div>
@@ -266,6 +277,7 @@ export default function OnboardingPage() {
                   type="text"
                   value={business.marketingObjectives}
                   onChange={(e) => setBusiness({ ...business, marketingObjectives: e.target.value })}
+                  placeholder="e.g. Drive awareness, boost engagement, promote weekly launches"
                   className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm focus:ring-2 focus:ring-primary focus:outline-none"
                 />
               </div>
@@ -312,6 +324,7 @@ export default function OnboardingPage() {
                   type="text"
                   value={brand.writingStyle}
                   onChange={(e) => setBrand({ ...brand, writingStyle: e.target.value })}
+                  placeholder="e.g. Conversational, clear, and authentic"
                   className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm focus:ring-2 focus:ring-primary focus:outline-none"
                 />
               </div>
@@ -324,6 +337,7 @@ export default function OnboardingPage() {
                   type="text"
                   value={brand.preferredHashtags}
                   onChange={(e) => setBrand({ ...brand, preferredHashtags: e.target.value })}
+                  placeholder="e.g. #YourBrand, #Innovation"
                   className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm focus:ring-2 focus:ring-primary focus:outline-none"
                 />
               </div>
@@ -336,6 +350,7 @@ export default function OnboardingPage() {
                   type="text"
                   value={brand.wordsToAvoid}
                   onChange={(e) => setBrand({ ...brand, wordsToAvoid: e.target.value })}
+                  placeholder="e.g. cheap, discount, guaranteed"
                   className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm focus:ring-2 focus:ring-primary focus:outline-none"
                 />
               </div>
@@ -348,6 +363,7 @@ export default function OnboardingPage() {
                   type="text"
                   value={brand.ctaStyle}
                   onChange={(e) => setBrand({ ...brand, ctaStyle: e.target.value })}
+                  placeholder="e.g. Visit our website or click the link in bio"
                   className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm focus:ring-2 focus:ring-primary focus:outline-none"
                 />
               </div>
@@ -370,10 +386,10 @@ export default function OnboardingPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {[
-                { id: "INSTAGRAM", name: "Instagram", icon: Instagram, color: "text-pink-500", handle: "@brewhavencafe" },
-                { id: "FACEBOOK", name: "Facebook", icon: Facebook, color: "text-blue-500", handle: "Brew Haven Cafe" },
-                { id: "LINKEDIN", name: "LinkedIn", icon: Linkedin, color: "text-blue-600", handle: "Brew Haven Hospitality" },
-                { id: "X", name: "X (Twitter)", icon: Twitter, color: "text-zinc-800 dark:text-zinc-200", handle: "@brewhaven_blr" },
+                { id: "INSTAGRAM", name: "Instagram", icon: Instagram, color: "text-pink-500", handle: "@yourbrand" },
+                { id: "FACEBOOK", name: "Facebook", icon: Facebook, color: "text-blue-500", handle: "Your Brand" },
+                { id: "LINKEDIN", name: "LinkedIn", icon: Linkedin, color: "text-blue-600", handle: "Your Brand" },
+                { id: "X", name: "X (Twitter)", icon: Twitter, color: "text-zinc-800 dark:text-zinc-200", handle: "@yourbrand" },
               ].map((plat) => {
                 const Icon = plat.icon;
                 const isChecked = selectedAccounts.includes(plat.id);
@@ -468,7 +484,7 @@ export default function OnboardingPage() {
                 You're Ready to Publish!
               </h2>
               <p className="text-sm text-muted-foreground max-w-md mx-auto leading-relaxed">
-                Your business profile for <strong>{business.businessName}</strong> and brand tone have been configured.
+                Your business profile for <strong>{business.businessName || personal.organizationName || "Your Workspace"}</strong> and brand tone have been configured.
               </p>
             </div>
 
@@ -476,7 +492,7 @@ export default function OnboardingPage() {
               <div className="font-semibold text-foreground">Workspace Summary:</div>
               <div className="flex justify-between text-muted-foreground">
                 <span>Industry:</span>
-                <span className="font-medium text-foreground">{business.industry}</span>
+                <span className="font-medium text-foreground">{business.industry || "General"}</span>
               </div>
               <div className="flex justify-between text-muted-foreground">
                 <span>Connected Channels:</span>

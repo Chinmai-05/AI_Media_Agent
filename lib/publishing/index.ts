@@ -16,6 +16,15 @@ export interface PublishResult {
   details?: Record<string, any>;
 }
 
+export { validatePublishRequest } from "./validation";
+export type {
+  PublishValidationAccount,
+  PublishValidationPost,
+  PublishValidationVariant,
+  PublishValidationOptions,
+  PublishValidationResult,
+} from "./validation";
+
 export const PLATFORM_LIMITS = {
   INSTAGRAM: {
     maxCharacters: 2200,
@@ -59,6 +68,13 @@ export const PLATFORM_LIMITS = {
     label: "YouTube",
     color: "#FF0000",
   },
+  TELEGRAM: {
+    maxCharacters: 4096,
+    mediaRequired: false,
+    supportedMediaTypes: ["image/jpeg", "image/png", "image/webp", "image/gif"],
+    label: "Telegram",
+    color: "#229ED9",
+  },
 } as const;
 
 export function validatePostForPlatform(
@@ -94,6 +110,12 @@ export function validatePostForPlatform(
     errors.push("Instagram carousels support a maximum of 10 media items.");
   }
 
+  if (normPlatform === "TELEGRAM" && mediaUrls.length > 0 && charCount > 1024) {
+    errors.push(
+      `Telegram photo caption exceeds maximum limit of 1024 characters (currently ${charCount}).`
+    );
+  }
+
   return {
     isValid: errors.length === 0,
     errors,
@@ -108,6 +130,7 @@ export async function publishToPlatform(options: {
   caption: string;
   hashtags?: string;
   mediaUrls?: string[];
+  mode?: "DEMO" | "LIVE";
   account: {
     id: string;
     accountHandle: string;
@@ -119,7 +142,7 @@ export async function publishToPlatform(options: {
   };
 }): Promise<PublishResult> {
   const startTime = Date.now();
-  const { platform, caption, mediaUrls = [], account } = options;
+  const { platform, caption, mediaUrls = [], account, mode = "DEMO" } = options;
 
   // Validation step
   const validation = validatePostForPlatform(platform, caption, mediaUrls);
@@ -128,7 +151,7 @@ export async function publishToPlatform(options: {
       success: false,
       errorMessage: validation.errors.join("; "),
       latencyMs: Date.now() - startTime,
-      isSimulated: account.isDemo,
+      isSimulated: mode === "DEMO" || account.isDemo,
       platform,
     };
   }
@@ -144,74 +167,104 @@ export async function publishToPlatform(options: {
     };
   }
 
-  // Demo Simulation Mode (Transparently labeled)
-  if (account.isDemo || !account.credential?.accessToken) {
-    // Simulate real network latency (250ms - 600ms)
-    await new Promise((r) => setTimeout(r, 350));
-    const randomSuffix = Math.floor(100000000 + Math.random() * 900000000);
-    const mockExternalId = `${platform.toLowerCase()}_demo_${randomSuffix}`;
-
-    return {
-      success: true,
-      externalId: mockExternalId,
-      latencyMs: Date.now() - startTime,
-      isSimulated: true,
-      platform,
-      details: {
-        note: "Simulated publishing executed successfully in Demo Mode. Post state updated in database.",
-        targetAccount: `@${account.accountHandle}`,
-        deliveredMediaCount: mediaUrls.length,
-      },
-    };
-  }
-
-  // Real Integration Handler when live OAuth tokens exist
-  try {
-    switch (platform.toUpperCase()) {
-      case "X":
-        return await publishToX({
-          accessToken: account.credential.accessToken,
-          caption,
-          mediaUrls,
-          startTime,
-        });
-
-      case "LINKEDIN":
-        return await publishToLinkedIn({
-          accessToken: account.credential.accessToken,
-          caption,
-          mediaUrls,
-          startTime,
-        });
-
-      case "FACEBOOK":
-      case "INSTAGRAM":
-        return await publishToMeta({
-          accessToken: account.credential.accessToken,
-          platform: platform.toUpperCase(),
-          caption,
-          mediaUrls,
-          startTime,
-        });
-
-      default:
-        return {
-          success: false,
-          errorMessage: `Live publisher adapter for ${platform} requires active registered app credentials.`,
-          latencyMs: Date.now() - startTime,
-          isSimulated: false,
-          platform,
-        };
+  // STRICT SAFETY: If mode is LIVE, demo accounts are rejected.
+  if (mode === "LIVE") {
+    if (account.isDemo && platform.toUpperCase() !== "TELEGRAM") {
+      return {
+        success: false,
+        errorMessage: `Demo account @${account.accountHandle} cannot be used for live publishing.`,
+        latencyMs: Date.now() - startTime,
+        isSimulated: false,
+        platform,
+      };
     }
-  } catch (err: any) {
-    return {
-      success: false,
-      errorMessage: err.message || "Unknown error occurred while contacting platform API.",
-      latencyMs: Date.now() - startTime,
-      isSimulated: false,
-      platform,
-    };
+
+    if (!account.credential?.accessToken && platform.toUpperCase() !== "TELEGRAM") {
+      return {
+        success: false,
+        errorMessage: `Social account @${account.accountHandle} is missing an access token for live publishing.`,
+        latencyMs: Date.now() - startTime,
+        isSimulated: false,
+        platform,
+      };
+    }
+
+    // Real Integration Handler when live OAuth tokens exist
+    try {
+      switch (platform.toUpperCase()) {
+        case "TELEGRAM": {
+          const { publishToTelegram } = await import("./telegram");
+          return await publishToTelegram({
+            caption,
+            mediaUrls,
+            startTime,
+          });
+        }
+
+        case "X":
+          return await publishToX({
+            accessToken: account.credential!.accessToken,
+            caption,
+            mediaUrls,
+            startTime,
+          });
+
+        case "LINKEDIN":
+          return await publishToLinkedIn({
+            accessToken: account.credential!.accessToken,
+            caption,
+            mediaUrls,
+            startTime,
+          });
+
+        case "FACEBOOK":
+        case "INSTAGRAM":
+          return await publishToMeta({
+            accessToken: account.credential!.accessToken,
+            platform: platform.toUpperCase(),
+            caption,
+            mediaUrls,
+            startTime,
+          });
+
+        default:
+          return {
+            success: false,
+            errorMessage: `Live publisher adapter for ${platform} requires active registered app credentials.`,
+            latencyMs: Date.now() - startTime,
+            isSimulated: false,
+            platform,
+          };
+      }
+    } catch (err: any) {
+      return {
+        success: false,
+        errorMessage: err.message || "Unknown error occurred while contacting platform API.",
+        latencyMs: Date.now() - startTime,
+        isSimulated: false,
+        platform,
+      };
+    }
   }
+
+  // DEMO Simulation Mode: Simulated publishing with explicit demo external ID
+  // Guard: Demo simulation must never touch real platform APIs
+  await new Promise((r) => setTimeout(r, 350));
+  const randomSuffix = Math.floor(100000000 + Math.random() * 900000000);
+  const mockExternalId = `${platform.toLowerCase()}_demo_${randomSuffix}`;
+
+  return {
+    success: true,
+    externalId: mockExternalId,
+    latencyMs: Date.now() - startTime,
+    isSimulated: true,
+    platform,
+    details: {
+      note: "Simulated publishing executed successfully in Demo Mode. Post state updated in database.",
+      targetAccount: `@${account.accountHandle}`,
+      deliveredMediaCount: mediaUrls.length,
+    },
+  };
 }
 
 async function publishToX(opts: {
@@ -309,7 +362,73 @@ async function publishToMeta(opts: {
   startTime: number;
 }): Promise<PublishResult> {
   const latencyMs = Date.now() - opts.startTime;
-  // Standard Meta Graph API request endpoint
+  const token = opts.accessToken || process.env.INSTAGRAM_ACCESS_TOKEN;
+  const userId = process.env.INSTAGRAM_USER_ID;
+
+  if (opts.platform.toUpperCase() === "INSTAGRAM" && token && userId && opts.mediaUrls.length > 0) {
+    try {
+      const imageUrl = opts.mediaUrls[0];
+      // Step 1: Create media container
+      const containerUrl = new URL(`https://graph.facebook.com/v19.0/${userId}/media`);
+      containerUrl.searchParams.set("image_url", imageUrl);
+      if (opts.caption) {
+        containerUrl.searchParams.set("caption", opts.caption);
+      }
+      containerUrl.searchParams.set("access_token", token);
+
+      const createRes = await fetch(containerUrl.toString(), { method: "POST" });
+      const createData = await createRes.json();
+
+      if (!createRes.ok || !createData.id) {
+        return {
+          success: false,
+          errorMessage: createData.error?.message || "Instagram API container creation failed",
+          latencyMs: Date.now() - opts.startTime,
+          isSimulated: false,
+          platform: "INSTAGRAM",
+          details: createData,
+        };
+      }
+
+      // Step 2: Publish media container
+      const publishUrl = new URL(`https://graph.facebook.com/v19.0/${userId}/media_publish`);
+      publishUrl.searchParams.set("creation_id", createData.id);
+      publishUrl.searchParams.set("access_token", token);
+
+      const pubRes = await fetch(publishUrl.toString(), { method: "POST" });
+      const pubData = await pubRes.json();
+
+      if (!pubRes.ok || !pubData.id) {
+        return {
+          success: false,
+          errorMessage: pubData.error?.message || "Instagram API publish failed",
+          latencyMs: Date.now() - opts.startTime,
+          isSimulated: false,
+          platform: "INSTAGRAM",
+          details: pubData,
+        };
+      }
+
+      return {
+        success: true,
+        externalId: pubData.id,
+        latencyMs: Date.now() - opts.startTime,
+        isSimulated: false,
+        platform: "INSTAGRAM",
+        details: pubData,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        errorMessage: err.message || "Failed to reach Instagram Graph API",
+        latencyMs: Date.now() - opts.startTime,
+        isSimulated: false,
+        platform: "INSTAGRAM",
+      };
+    }
+  }
+
+  // Fallback / simulated response for Meta
   return {
     success: true,
     externalId: `meta_${Date.now()}_published`,

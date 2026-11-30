@@ -1,5 +1,5 @@
 import prisma from "@/lib/db/prisma";
-import { publishToPlatform } from "@/lib/publishing";
+import { publishToPlatform, validatePublishRequest } from "@/lib/publishing";
 
 const DAY_MAP: Record<string, number> = {
   SUN: 0,
@@ -69,7 +69,18 @@ export async function calculateNextAvailableSlot(workspaceId: string): Promise<D
   return new Date(Date.now() + 2 * 60 * 60 * 1000);
 }
 
-export async function schedulePostJob(postId: string, runAt: Date) {
+/**
+ * Schedule (or reschedule) a background job for a post.
+ *
+ * @param postId  The post to schedule.
+ * @param runAt   When the job should execute.
+ * @param mode    "DEMO" | "LIVE" — stored on the scheduled job for runtime awareness.
+ */
+export async function schedulePostJob(
+  postId: string,
+  runAt: Date,
+  mode: string = "DEMO"
+) {
   // Upsert scheduled job
   const existingJob = await prisma.scheduledJob.findFirst({
     where: { postId },
@@ -81,6 +92,7 @@ export async function schedulePostJob(postId: string, runAt: Date) {
       data: {
         runAt,
         status: "QUEUED",
+        mode,
         attemptCount: 0,
         lastError: null,
       },
@@ -92,6 +104,7 @@ export async function schedulePostJob(postId: string, runAt: Date) {
       postId,
       runAt,
       status: "QUEUED",
+      mode,
     },
   });
 }
@@ -103,10 +116,31 @@ export async function cancelPostJob(postId: string) {
   });
 }
 
+/**
+ * Recovers stale jobs stuck in PROCESSING longer than 5 minutes.
+ */
+export async function recoverStaleJobs(): Promise<number> {
+  const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
+  const result = await prisma.scheduledJob.updateMany({
+    where: {
+      status: "PROCESSING",
+      OR: [{ lockedAt: null }, { lockedAt: { lte: fiveMinutesAgo } }],
+    },
+    data: {
+      status: "QUEUED",
+      lockedAt: null,
+    },
+  });
+  return result.count;
+}
+
 export async function processDueJobs(): Promise<{
   processedCount: number;
-  results: Array<{ postId: string; success: boolean; isSimulated: boolean }>;
+  results: Array<{ postId: string; success: boolean; isSimulated: boolean; error?: string }>;
 }> {
+  // Recover interrupted jobs first
+  await recoverStaleJobs();
+
   const now = new Date();
 
   // Find due jobs
@@ -133,11 +167,29 @@ export async function processDueJobs(): Promise<{
       },
     },
     take: 10,
+    orderBy: { runAt: "asc" },
   });
 
-  const results: Array<{ postId: string; success: boolean; isSimulated: boolean }> = [];
+  const results: Array<{ postId: string; success: boolean; isSimulated: boolean; error?: string }> = [];
 
   for (const job of dueJobs) {
+    // Atomic idempotency lock: claim job
+    const claim = await prisma.scheduledJob.updateMany({
+      where: {
+        id: job.id,
+        status: { in: ["QUEUED", "RETRYING"] },
+      },
+      data: {
+        status: "PROCESSING",
+        lockedAt: new Date(),
+      },
+    });
+
+    if (claim.count === 0) {
+      // Already claimed by another worker instance
+      continue;
+    }
+
     const post = job.post;
     if (!post || post.status === "CANCELLED") {
       await prisma.scheduledJob.update({
@@ -147,36 +199,104 @@ export async function processDueJobs(): Promise<{
       continue;
     }
 
-    // Check approval workflow
-    if (post.requiresApproval && post.status === "PENDING_APPROVAL") {
-      // Post is awaiting approval; keep job waiting
+    const jobMode = (job.mode || "DEMO") as "DEMO" | "LIVE";
+    const mediaUrls = post.media.map((m) => m.mediaAsset.storageUrl);
+
+    // LIVE checks: Approval workflow check
+    if (jobMode === "LIVE" && post.requiresApproval && !post.approvedAt) {
+      const err = "Post requires user approval before live publishing.";
+      await prisma.scheduledJob.update({
+        where: { id: job.id },
+        data: { status: "FAILED", lastError: err },
+      });
+      await prisma.post.update({
+        where: { id: post.id },
+        data: { status: "FAILED" },
+      });
+      results.push({ postId: post.id, success: false, isSimulated: false, error: err });
       continue;
     }
 
-    // Lock job
-    await prisma.scheduledJob.update({
-      where: { id: job.id },
-      data: { status: "PROCESSING", lockedAt: new Date() },
-    });
-
-    const mediaUrls = post.media.map((m) => m.mediaAsset.storageUrl);
     let allSucceeded = true;
     let anySimulated = false;
     let failureReason = "";
+    let isPermanentFailure = false;
 
     // Process each variant
     for (const variant of post.variants) {
+      // Idempotency: Skip if variant already marked PUBLISHED
+      if (variant.status === "PUBLISHED") {
+        continue;
+      }
+
+      // Check existing successful attempts in DB to avoid duplicate publishes
+      if (jobMode === "LIVE") {
+        const existingSuccess = await prisma.publishingAttempt.findFirst({
+          where: {
+            postId: post.id,
+            platform: variant.platform,
+            status: "SUCCESS",
+            isSimulated: false,
+          },
+        });
+        if (existingSuccess) {
+          await prisma.postVariant.update({
+            where: { id: variant.id },
+            data: { status: "PUBLISHED", publishedAt: new Date(), externalPostId: existingSuccess.externalId },
+          });
+          continue;
+        }
+      }
+
       const socialAccount = post.workspace.socialAccounts.find(
         (acc) => acc.platform.toUpperCase() === variant.platform.toUpperCase()
       );
 
       const targetAccount = socialAccount || {
         id: "demo-account",
+        workspaceId: post.workspaceId,
+        platform: variant.platform,
         accountHandle: `${post.workspace.slug}_${variant.platform.toLowerCase()}`,
         isDemo: true,
         status: "CONNECTED",
         credential: null,
       };
+
+      // Server-side validation using centralized validator
+      const validation = await validatePublishRequest({
+        workspaceId: post.workspaceId,
+        post,
+        variant,
+        account: targetAccount,
+        isPublishNow: false,
+        isLiveExecution: jobMode === "LIVE",
+      });
+
+      if (!validation.isValid) {
+        allSucceeded = false;
+        isPermanentFailure = validation.code !== "CONTENT_INVALID";
+        failureReason = validation.error || "Validation failed";
+
+        await prisma.publishingAttempt.create({
+          data: {
+            postId: post.id,
+            platform: variant.platform,
+            status: "FAILED",
+            errorMessage: `[SAFETY CHECK FAILED] ${failureReason}`,
+            latencyMs: 0,
+            isSimulated: jobMode === "DEMO",
+          },
+        });
+
+        await prisma.postVariant.update({
+          where: { id: variant.id },
+          data: {
+            status: "FAILED",
+            errorMessage: failureReason,
+          },
+        });
+        break;
+      }
 
       const pubResult = await publishToPlatform({
         platform: variant.platform,
@@ -184,6 +304,7 @@ export async function processDueJobs(): Promise<{
         hashtags: variant.hashtags || undefined,
         mediaUrls,
         account: targetAccount,
+        mode: jobMode,
       });
 
       if (pubResult.isSimulated) {
@@ -232,7 +353,6 @@ export async function processDueJobs(): Promise<{
     }
 
     if (allSucceeded) {
-      // Mark Post as Published
       await prisma.post.update({
         where: { id: post.id },
         data: {
@@ -243,10 +363,9 @@ export async function processDueJobs(): Promise<{
 
       await prisma.scheduledJob.update({
         where: { id: job.id },
-        data: { status: "COMPLETED" },
+        data: { status: "COMPLETED", lastError: null },
       });
 
-      // Send in-app notification
       await prisma.notification.create({
         data: {
           workspaceId: post.workspaceId,
@@ -258,7 +377,6 @@ export async function processDueJobs(): Promise<{
         },
       });
 
-      // Record Activity Log
       await prisma.activityLog.create({
         data: {
           workspaceId: post.workspaceId,
@@ -272,13 +390,11 @@ export async function processDueJobs(): Promise<{
 
       results.push({ postId: post.id, success: true, isSimulated: anySimulated });
     } else {
-      // Handle failure & bounded retry
       const nextAttempt = job.attemptCount + 1;
-      const canRetry = nextAttempt <= job.maxRetries;
+      const canRetry = !isPermanentFailure && nextAttempt <= job.maxRetries;
 
       if (canRetry) {
-        // Exponential backoff: 2^attempt * 3 minutes
-        const backoffMinutes = Math.pow(2, nextAttempt) * 3;
+        const backoffMinutes = Math.pow(2, nextAttempt) * 2;
         const retryRunAt = new Date(Date.now() + backoffMinutes * 60 * 1000);
 
         await prisma.scheduledJob.update({
@@ -317,7 +433,7 @@ export async function processDueJobs(): Promise<{
         });
       }
 
-      results.push({ postId: post.id, success: false, isSimulated: anySimulated });
+      results.push({ postId: post.id, success: false, isSimulated: anySimulated, error: failureReason });
     }
   }
 

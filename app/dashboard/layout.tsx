@@ -5,6 +5,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { BrandLogo } from "@/components/brand-logo";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { Shield, ShieldCheck, ShieldAlert } from "lucide-react";
+import { useDemoMode } from "@/components/demo-mode-context";
 import {
   LayoutDashboard,
   Wand2,
@@ -70,6 +72,12 @@ export default function DashboardLayout({
   // Help modal state
   const [helpModalOpen, setHelpModalOpen] = useState(false);
 
+  // Demo Mode state
+  const { isDemoMode, isLoading: demoLoading, switchToLive, switchToDemo } = useDemoMode();
+  const [showLiveModeConfirm, setShowLiveModeConfirm] = useState(false);
+  const [showPublishConfirm, setShowPublishConfirm] = useState(false);
+  const [modeUpdating, setModeUpdating] = useState(false);
+
   useEffect(() => {
     fetchSession();
     fetchNotifications();
@@ -123,6 +131,27 @@ export default function DashboardLayout({
     router.refresh();
   };
 
+  const handleDemoToggleClick = () => {
+    if (isDemoMode) {
+      setShowLiveModeConfirm(true);
+    } else {
+      handleSwitchToDemo();
+    }
+  };
+
+  const handleConfirmSwitchToLive = async () => {
+    setModeUpdating(true);
+    await switchToLive();
+    setModeUpdating(false);
+    setShowLiveModeConfirm(false);
+  };
+
+  const handleSwitchToDemo = async () => {
+    setModeUpdating(true);
+    await switchToDemo();
+    setModeUpdating(false);
+  };
+
   const navItems = [
     { label: "Overview", href: "/dashboard", icon: LayoutDashboard },
     { label: "AI Content Studio", href: "/dashboard/ai-studio", icon: Wand2 },
@@ -154,14 +183,18 @@ export default function DashboardLayout({
           <div className="p-2.5 rounded-xl border border-border bg-muted/40 flex items-center justify-between">
             <div className="flex items-center gap-2 overflow-hidden">
               <div className="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
-                {workspace?.name ? workspace.name.slice(0, 2).toUpperCase() : "BH"}
+                {workspace?.name ? workspace.name.slice(0, 2).toUpperCase() : "WS"}
               </div>
               <div className="truncate text-xs font-bold text-foreground">
-                {workspace?.name || "Brew Haven Cafe"}
+                {workspace?.name || "My Workspace"}
               </div>
             </div>
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">
-              Demo Active
+            <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold shrink-0 ${
+              isDemoMode
+                ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+            }`}>
+              {isDemoMode ? "Demo" : "Live"}
             </span>
           </div>
         </div>
@@ -251,6 +284,22 @@ export default function DashboardLayout({
           </div>
 
           <div className="flex items-center gap-3">
+            {/* Demo Mode Toggle */}
+            <button
+              onClick={handleDemoToggleClick}
+              disabled={demoLoading || modeUpdating}
+              title={isDemoMode ? "Demo Mode active — click to switch to Live" : "Live Mode active — click to switch to Demo"}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-all ${
+                isDemoMode
+                  ? "bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20"
+                  : "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
+              } ${demoLoading || modeUpdating ? "opacity-60 cursor-not-allowed" : ""}`}
+            >
+              {isDemoMode ? <ShieldAlert className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{isDemoMode ? "Demo" : "Live"}</span>
+              <span className={`w-1.5 h-1.5 rounded-full ${isDemoMode ? "bg-amber-500" : "bg-emerald-500"} animate-pulse`} />
+            </button>
+
             {/* Notifications Popover */}
             <div className="relative">
               <button
@@ -503,6 +552,49 @@ export default function DashboardLayout({
             >
               Got it, continue demonstration
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Live Mode Confirmation Modal */}
+      {showLiveModeConfirm && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="bg-card border border-border rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/10 flex items-center justify-center shrink-0">
+                <ShieldAlert className="w-5 h-5 text-amber-500" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-foreground">Switch to Live Mode?</h3>
+                <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                  You&apos;re switching to Live Mode. Real AI providers and connected social media accounts may be used. Publishing actions can affect your actual social media profiles. No posts will be published merely by switching modes.
+                </p>
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-xs text-amber-700 dark:text-amber-400 space-y-1">
+              <div className="font-semibold">What changes in Live Mode:</div>
+              <ul className="space-y-0.5 ml-3 list-disc">
+                <li>AI content generation uses real API keys (Gemini / OpenAI)</li>
+                <li>Publishing uses real connected social accounts</li>
+                <li>Scheduling queues real publishing jobs</li>
+                <li>Publish Now shows an additional confirmation</li>
+              </ul>
+            </div>
+            <div className="flex gap-3">
+              <button
+                onClick={() => setShowLiveModeConfirm(false)}
+                className="flex-1 py-2.5 rounded-xl border border-border text-xs font-semibold hover:bg-muted transition-colors"
+              >
+                Keep Demo Mode
+              </button>
+              <button
+                onClick={handleConfirmSwitchToLive}
+                disabled={modeUpdating}
+                className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors disabled:opacity-60"
+              >
+                {modeUpdating ? "Switching..." : "Confirm: Switch to Live"}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -47,7 +47,7 @@ export async function PATCH(request: Request) {
     }
 
     const body = await request.json();
-    const { name, timezone, currency, requireApproval } = body;
+    const { name, timezone, currency, requireApproval, demoMode } = body;
 
     const updated = await prisma.workspace.update({
       where: { id: workspace.id },
@@ -56,6 +56,7 @@ export async function PATCH(request: Request) {
         timezone: timezone !== undefined ? timezone : undefined,
         currency: currency !== undefined ? currency : undefined,
         requireApproval: requireApproval !== undefined ? requireApproval : undefined,
+        demoMode: demoMode !== undefined ? demoMode : undefined,
       },
     });
 

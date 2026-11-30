@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { ThemeProvider } from "@/components/theme-provider";
+import { DemoModeProvider } from "@/components/demo-mode-context";
 
 export const metadata: Metadata = {
   title: "Social.ai | AI-Powered Social Media Management & Automation Platform",
@@ -24,7 +25,9 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body className="min-h-screen antialiased bg-background text-foreground font-sans selection:bg-primary/20 selection:text-primary">
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>
+          <DemoModeProvider>{children}</DemoModeProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

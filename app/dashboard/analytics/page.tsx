@@ -110,7 +110,7 @@ export default function AnalyticsPage() {
             Demonstration Mode Active: Analytics are computed from seeded historical snapshots and local delivery events.
           </span>
         </div>
-        <span className="font-semibold text-primary">Workspace: Brew Haven Cafe</span>
+        <span className="font-semibold text-primary">Workspace: Demo Data</span>
       </div>
 
       {/* KPI Cards Grid */}

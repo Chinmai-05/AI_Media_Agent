@@ -109,13 +109,13 @@ export default function DashboardOverviewPage() {
         <div className="space-y-1">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            Active Workspace: {workspace?.name || "Brew Haven Cafe"}
+            Active Workspace: {workspace?.name || "My Workspace"}
           </div>
           <h1 className="text-2xl font-extrabold text-foreground tracking-tight">
             Social Media Command Center
           </h1>
           <p className="text-xs text-muted-foreground">
-            {workspace?.businessProfile?.industry || "Specialty Cafe & Hospitality"} • {workspace?.timezone || "Asia/Kolkata"}
+            {workspace?.businessProfile?.industry || "General"} • {workspace?.timezone || "Asia/Kolkata"}
           </p>
         </div>
 

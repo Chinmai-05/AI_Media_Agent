@@ -78,6 +78,44 @@ export async function PATCH(
       },
     });
 
+    if (Array.isArray(data.variants)) {
+      for (const v of data.variants) {
+        const platform = v.platform?.toUpperCase();
+        if (!platform) continue;
+        const existingVariant = await prisma.postVariant.findFirst({
+          where: { postId: params.id, platform },
+        });
+        if (existingVariant) {
+          await prisma.postVariant.update({
+            where: { id: existingVariant.id },
+            data: {
+              caption: v.caption !== undefined ? v.caption : existingVariant.caption,
+              hashtags: v.hashtags
+                ? Array.isArray(v.hashtags)
+                  ? v.hashtags.join(" ")
+                  : v.hashtags
+                : existingVariant.hashtags,
+            },
+          });
+        } else {
+          await prisma.postVariant.create({
+            data: {
+              postId: params.id,
+              platform,
+              caption: v.caption || content || existing.content,
+              hashtags: v.hashtags
+                ? Array.isArray(v.hashtags)
+                  ? v.hashtags.join(" ")
+                  : v.hashtags
+                : null,
+              status: existing.status,
+              isDemo: existing.isDemo,
+            },
+          });
+        }
+      }
+    }
+
     return NextResponse.json({ success: true, post: updated });
   } catch (err: any) {
     return NextResponse.json(

@@ -1,37 +1,33 @@
 import { NextResponse } from "next/server";
 import { getCurrentWorkspace } from "@/lib/auth/session";
-import { generateContent } from "@/lib/ai";
+import { generateContent, resolveWorkspaceAIParams } from "@/lib/ai";
 import prisma from "@/lib/db/prisma";
 
 export async function POST(request: Request) {
   try {
     const workspace = await getCurrentWorkspace();
     if (!workspace) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return NextResponse.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => ({}));
+    const { topic } = body;
 
-    // Pull workspace business profile & brand kit defaults if omitted
-    const businessName = body.businessName || workspace.businessProfile?.businessName || workspace.name;
-    const industry = body.industry || workspace.businessProfile?.industry || "General";
-    const targetAudience = body.targetAudience || workspace.businessProfile?.targetAudience;
-    const tone = body.tone || workspace.brandKit?.brandTone;
+    if (!topic || typeof topic !== "string" || !topic.trim()) {
+      return NextResponse.json(
+        { error: "Campaign topic or post subject is required.", code: "INVALID_INPUT" },
+        { status: 400 }
+      );
+    }
 
-    const brandRules = {
-      prohibitedPhrases: workspace.brandKit?.prohibitedPhrases || undefined,
-      preferredHashtags: workspace.brandKit?.preferredHashtags || undefined,
-      writingStyle: workspace.brandKit?.writingStyle || undefined,
-    };
-
-    const result = await generateContent({
-      ...body,
-      businessName,
-      industry,
-      targetAudience,
-      tone,
-      brandRules,
+    // Server-side authoritative workspace mode
+    const wsData = await prisma.workspace.findUnique({
+      where: { id: workspace.id },
+      include: { businessProfile: true, brandKit: true },
     });
+
+    const aiRequest = resolveWorkspaceAIParams(body, wsData);
+    const result = await generateContent(aiRequest);
 
     // Track usage
     const currentMonth = new Date().toISOString().slice(0, 7);
@@ -52,12 +48,12 @@ export async function POST(request: Request) {
       },
     });
 
-    return NextResponse.json(result);
+    return NextResponse.json({ ...result, mode: aiRequest.mode });
   } catch (err: any) {
-    console.error("AI generation API error:", err);
+    console.error("AI generation API error:", err.message || err);
     return NextResponse.json(
-      { error: err.message || "AI generation failed" },
-      { status: 500 }
+      { error: err.message || "AI generation failed", code: "AI_GENERATION_FAILED" },
+      { status: 400 }
     );
   }
 }

@@ -62,6 +62,7 @@ model Workspace {
   preferredTimeSlots String              @default("09:00,13:00,18:00,21:00")
   maxPostsPerDay     Int                 @default(5)
   queuePaused        Boolean             @default(false)
+  demoMode           Boolean             @default(true)
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   members            WorkspaceMember[]
@@ -164,6 +165,8 @@ model Post {
   title            String?
   content          String
   status           String              @default("DRAFT")
+  isDemo           Boolean             @default(true)
+  mode             String              @default("DEMO")
   scheduledAt      DateTime?
   publishedAt      DateTime?
   targetPlatforms  String
@@ -180,6 +183,7 @@ model Post {
   attempts         PublishingAttempt[]
 
   @@index([workspaceId, status])
+  @@index([workspaceId, mode])
   @@index([scheduledAt])
 }
 
@@ -193,6 +197,7 @@ model PostVariant {
   mediaUrls        String?
   validationStatus String         @default("VALID")
   validationIssues String?
+  isDemo           Boolean        @default(true)
   externalPostId   String?
   status           String         @default("DRAFT")
   publishedAt      DateTime?
@@ -217,20 +222,26 @@ model PostMedia {
 }
 
 model ScheduledJob {
-  id           String    @id @default(uuid())
-  postId       String
-  jobType      String    @default("PUBLISH_POST")
-  runAt        DateTime
-  status       String    @default("QUEUED")
-  attemptCount Int       @default(0)
-  maxRetries   Int       @default(3)
-  lastError    String?
-  lockedAt     DateTime?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  post         Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  id              String    @id @default(uuid())
+  postId          String
+  jobType         String    @default("PUBLISH_POST")
+  runAt           DateTime
+  status          String    @default("QUEUED")
+  mode            String    @default("DEMO")
+  platform        String?
+  targetAccountId String?
+  timezone        String?   @default("Asia/Kolkata")
+  externalPostId  String?
+  attemptCount    Int       @default(0)
+  maxRetries      Int       @default(3)
+  lastError       String?
+  lockedAt        DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  post            Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
 
   @@index([status, runAt])
+  @@index([status, mode, runAt])
 }
 
 model PublishingAttempt {
@@ -262,6 +273,7 @@ model MediaAsset {
   storageUrl   String
   storageKey   String?
   tags         String?
+  isDemo       Boolean     @default(false)
   usageCount   Int         @default(0)
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt

@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "windows"]
 }
 
 datasource db {
@@ -62,6 +63,7 @@ model Workspace {
   preferredTimeSlots String              @default("09:00,13:00,18:00,21:00") // Comma-separated
   maxPostsPerDay     Int                 @default(5)
   queuePaused        Boolean             @default(false)
+  demoMode           Boolean             @default(true) // DEMO MODE active by default for safety
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   members            WorkspaceMember[]
@@ -164,6 +166,8 @@ model Post {
   title            String?
   content          String
   status           String              @default("DRAFT") // DRAFT, PENDING_APPROVAL, APPROVED, SCHEDULED, PUBLISHED, FAILED, CANCELLED
+  isDemo           Boolean             @default(true)
+  mode             String              @default("DEMO") // DEMO, LIVE
   scheduledAt      DateTime?
   publishedAt      DateTime?
   targetPlatforms  String              // Comma-separated (e.g. "INSTAGRAM,FACEBOOK,LINKEDIN,X")
@@ -180,6 +184,7 @@ model Post {
   attempts         PublishingAttempt[]
 
   @@index([workspaceId, status])
+  @@index([workspaceId, mode])
   @@index([scheduledAt])
 }
 
@@ -193,6 +198,7 @@ model PostVariant {
   mediaUrls        String?        // Comma-separated or JSON array of image/video URLs
   validationStatus String         @default("VALID") // VALID, WARNING, INVALID
   validationIssues String?
+  isDemo           Boolean        @default(true)
   externalPostId   String?
   status           String         @default("DRAFT") // DRAFT, SCHEDULED, PUBLISHED, FAILED
   publishedAt      DateTime?
@@ -219,18 +225,24 @@ model PostMedia {
 model ScheduledJob {
   id           String    @id @default(uuid())
   postId       String
-  jobType      String    @default("PUBLISH_POST")
-  runAt        DateTime
-  status       String    @default("QUEUED") // QUEUED, PROCESSING, COMPLETED, FAILED, RETRYING, CANCELLED
-  attemptCount Int       @default(0)
-  maxRetries   Int       @default(3)
-  lastError    String?
-  lockedAt     DateTime?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  post         Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  jobType         String    @default("PUBLISH_POST")
+  runAt           DateTime
+  status          String    @default("QUEUED") // QUEUED, PROCESSING, COMPLETED, FAILED, RETRYING, CANCELLED
+  mode            String    @default("DEMO") // DEMO, LIVE (Strictly enforced: worker rejects demo jobs before any external API call)
+  platform        String?
+  targetAccountId String?
+  timezone        String?   @default("Asia/Kolkata")
+  externalPostId  String?
+  attemptCount    Int       @default(0)
+  maxRetries      Int       @default(3)
+  lastError       String?
+  lockedAt        DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  post            Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
 
   @@index([status, runAt])
+  @@index([status, mode, runAt])
 }
 
 model PublishingAttempt {
@@ -262,6 +274,7 @@ model MediaAsset {
   storageUrl   String
   storageKey   String?
   tags         String?
+  isDemo       Boolean     @default(false)
   usageCount   Int         @default(0)
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt

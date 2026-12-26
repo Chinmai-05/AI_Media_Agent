@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { getCurrentWorkspace } from "@/lib/auth/session";
+import { getCurrentWorkspaceLite } from "@/lib/auth/session";
 import prisma from "@/lib/db/prisma";
 
 export async function GET() {
   try {
-    const workspace = await getCurrentWorkspace();
+    const workspace = await getCurrentWorkspaceLite();
     if (!workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -16,7 +16,7 @@ export async function GET() {
 
 export async function PATCH(request: Request) {
   try {
-    const workspace = await getCurrentWorkspace();
+    const workspace = await getCurrentWorkspaceLite();
     if (!workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

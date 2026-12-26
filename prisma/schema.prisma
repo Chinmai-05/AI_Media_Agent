@@ -1,6 +1,5 @@
 generator client {
-  provider      = "prisma-client-js"
-  binaryTargets = ["native", "windows"]
+  provider = "prisma-client-js"
 }
 
 datasource db {
@@ -23,6 +22,7 @@ model User {
   activityLogs   ActivityLog[]
   accounts       Account[]
   sessions       Session[]
+  videoScriptDrafts VideoScriptDraft[]
 }
 
 model Account {
@@ -77,6 +77,7 @@ model Workspace {
   notifications      Notification[]
   activityLogs       ActivityLog[]
   usageRecords       UsageRecord[]
+  videoScriptDrafts  VideoScriptDraft[]
 }
 
 model WorkspaceMember {
@@ -133,8 +134,13 @@ model SocialAccount {
   avatarUrl       String?
   externalId      String?
   followerCount   Int                      @default(0)
-  status          String                   @default("CONNECTED") // CONNECTED, DISCONNECTED, EXPIRED, DEMO
+  status          String                   @default("CONNECTED") // CONNECTED, DISCONNECTED, EXPIRED, ERROR, DEMO
   permissions     String                   @default("read,write,publish,analytics")
+  authProvider    String?                  // INSTAGRAM_LOGIN, FACEBOOK_LOGIN, TELEGRAM_BOT, ENV_LEGACY
+  linkedPageId    String?
+  linkedPageName  String?
+  accountType     String?                  // BUSINESS, CREATOR, PAGE
+  lastError       String?
   isDemo          Boolean                  @default(false)
   lastSyncedAt    DateTime?
   createdAt       DateTime                 @default(now())
@@ -153,10 +159,26 @@ model SocialAccountCredential {
   refreshToken    String?
   tokenExpiresAt  DateTime?
   scope           String?
+  authProvider    String?       // INSTAGRAM_LOGIN, FACEBOOK_LOGIN, TELEGRAM_BOT
+  tokenType       String?       // IG_USER_LONG, FB_USER_LONG, FB_PAGE, BOT_TOKEN
+  lastRefreshedAt DateTime?
   encrypted       Boolean       @default(false)
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
   socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+}
+
+model OAuthPendingSession {
+  id               String   @id @default(uuid())
+  workspaceId      String
+  userId           String?
+  flow             String   // FACEBOOK_LOGIN
+  platform         String   // FACEBOOK, INSTAGRAM
+  payloadEncrypted String
+  expiresAt        DateTime
+  createdAt        DateTime @default(now())
+
+  @@index([workspaceId, expiresAt])
 }
 
 model Post {
@@ -246,42 +268,83 @@ model ScheduledJob {
 }
 
 model PublishingAttempt {
-  id             String   @id @default(uuid())
-  postId         String
-  platform       String
-  status         String   // SUCCESS, FAILED, SIMULATED
-  requestPayload String?
+  id              String   @id @default(uuid())
+  postId          String
+  platform        String
+  socialAccountId String?
+  status          String   // SUCCESS, FAILED, SIMULATED, UNKNOWN
+  requestPayload  String?
   responsePayload String?
-  externalId     String?
-  errorMessage   String?
-  latencyMs      Int      @default(0)
-  isSimulated    Boolean  @default(false)
-  createdAt      DateTime @default(now())
-  post           Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  externalId      String?
+  errorMessage    String?
+  latencyMs       Int      @default(0)
+  isSimulated     Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  post            Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
 
   @@index([postId, status])
 }
 
 model MediaAsset {
-  id           String      @id @default(uuid())
-  workspaceId  String
-  filename     String
-  originalName String
-  mimeType     String
-  sizeBytes    Int
-  width        Int?
-  height       Int?
-  storageUrl   String
-  storageKey   String?
-  tags         String?
-  isDemo       Boolean     @default(false)
-  usageCount   Int         @default(0)
-  createdAt    DateTime    @default(now())
-  updatedAt    DateTime    @updatedAt
-  workspace    Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  postMedia    PostMedia[]
+  id                 String      @id @default(uuid())
+  workspaceId        String
+  uploadedById       String?
+  filename           String
+  originalName       String
+  mimeType           String
+  sizeBytes          Int
+  width              Int?
+  height             Int?
+  storageUrl         String
+  storageKey         String?
+  storageProvider    String      @default("LOCAL") // LOCAL, SUPABASE, S3
+  storageBucket      String?
+  uploadStatus       String      @default("READY") // UPLOADING, PROCESSING, READY, FAILED
+  uploadError        String?
+  sourceType         String      @default("UPLOAD") // UPLOAD, AI_IMAGE, AI_VIDEO, EXTERNAL_URL
+  checksum           String?
+  tags               String?
+  generationPrompt   String?
+  negativePrompt     String?
+  generationSettings String?
+  modelName          String?
+  generatedAt        DateTime?
+  seed               Int?
+  isDemo             Boolean     @default(false)
+  usageCount         Int         @default(0)
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+  workspace          Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  postMedia          PostMedia[]
 
   @@index([workspaceId, mimeType])
+  @@index([workspaceId, uploadStatus])
+  @@index([workspaceId, checksum])
+}
+
+model VideoScriptDraft {
+  id              String    @id @default(uuid())
+  workspaceId     String
+  createdById     String
+  contentType     String    @default("video_script")
+  title           String
+  platform        String
+  durationSeconds Int
+  language        String
+  tone            String
+  topic           String
+  briefJson       String    @default("{}")
+  scriptJson      String
+  caption         String?
+  hashtags        String?
+  idempotencyKey  String?   @unique
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdBy       User      @relation(fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, updatedAt])
+  @@index([createdById])
 }
 
 model ContentTemplate {

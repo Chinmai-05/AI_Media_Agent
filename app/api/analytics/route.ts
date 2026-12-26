@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
-import { getCurrentWorkspace } from "@/lib/auth/session";
+import { getCurrentWorkspaceLite } from "@/lib/auth/session";
 
 export async function GET(request: Request) {
   try {
-    const workspace = await getCurrentWorkspace();
+    const workspace = await getCurrentWorkspaceLite();
     if (!workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -16,15 +16,30 @@ export async function GET(request: Request) {
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - days);
 
-    // Fetch snapshots
-    const snapshots = await prisma.analyticsSnapshot.findMany({
-      where: {
-        workspaceId: workspace.id,
-        date: { gte: startDate },
-        platform: platform.toUpperCase(),
-      },
-      orderBy: { date: "asc" },
-    });
+    // Run independent queries in parallel to eliminate waterfall latency
+    const [snapshots, totalPosts, publishedPosts, scheduledPosts, failedPosts, topPosts] = await Promise.all([
+      prisma.analyticsSnapshot.findMany({
+        where: {
+          workspaceId: workspace.id,
+          date: { gte: startDate },
+          platform: platform.toUpperCase(),
+        },
+        orderBy: { date: "asc" },
+      }),
+      prisma.post.count({ where: { workspaceId: workspace.id } }),
+      prisma.post.count({ where: { workspaceId: workspace.id, status: "PUBLISHED" } }),
+      prisma.post.count({ where: { workspaceId: workspace.id, status: "SCHEDULED" } }),
+      prisma.post.count({ where: { workspaceId: workspace.id, status: "FAILED" } }),
+      prisma.post.findMany({
+        where: { workspaceId: workspace.id, status: "PUBLISHED" },
+        include: {
+          variants: true,
+          media: { include: { mediaAsset: true } },
+        },
+        take: 4,
+        orderBy: { createdAt: "desc" },
+      }),
+    ]);
 
     // Aggregate summary numbers
     const totalImpressions = snapshots.reduce((acc, s) => acc + s.impressions, 0);
@@ -55,29 +70,6 @@ export async function GET(request: Request) {
       { name: "LinkedIn", value: 18, color: "#0A66C2" },
       { name: "X (Twitter)", value: 12, color: "#000000" },
     ];
-
-    // Publishing stats
-    const totalPosts = await prisma.post.count({ where: { workspaceId: workspace.id } });
-    const publishedPosts = await prisma.post.count({
-      where: { workspaceId: workspace.id, status: "PUBLISHED" },
-    });
-    const scheduledPosts = await prisma.post.count({
-      where: { workspaceId: workspace.id, status: "SCHEDULED" },
-    });
-    const failedPosts = await prisma.post.count({
-      where: { workspaceId: workspace.id, status: "FAILED" },
-    });
-
-    // Top posts
-    const topPosts = await prisma.post.findMany({
-      where: { workspaceId: workspace.id, status: "PUBLISHED" },
-      include: {
-        variants: true,
-        media: { include: { mediaAsset: true } },
-      },
-      take: 4,
-      orderBy: { createdAt: "desc" },
-    });
 
     return NextResponse.json({
       summary: {

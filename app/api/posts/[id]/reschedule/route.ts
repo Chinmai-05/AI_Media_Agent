@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { getCurrentWorkspace } from "@/lib/auth/session";
-import { schedulePostJob } from "@/lib/scheduling/queue";
+import { schedulePostJob, parseScheduleDateTime } from "@/lib/scheduling/queue";
 
 export async function PATCH(
   request: Request,
@@ -18,8 +18,10 @@ export async function PATCH(
       return NextResponse.json({ error: "scheduledAt is required" }, { status: 400 });
     }
 
-    const newDate = new Date(scheduledAt);
-    if (newDate <= new Date()) {
+    const newDate = typeof scheduledAt === "string"
+      ? parseScheduleDateTime(scheduledAt, workspace.timezone)
+      : null;
+    if (!newDate || newDate <= new Date()) {
       return NextResponse.json(
         { error: "New schedule time must be in the future" },
         { status: 400 }
@@ -50,7 +52,7 @@ export async function PATCH(
     });
 
     // Update background job
-    await schedulePostJob(params.id, newDate);
+    await schedulePostJob(params.id, newDate, post.mode, workspace.timezone);
 
     // Activity log
     await prisma.activityLog.create({

@@ -172,7 +172,7 @@ export default function LandingPage() {
                 <div className="p-3 rounded-lg bg-card border border-border text-xs space-y-2">
                   <div className="font-semibold text-foreground">Content Prompt:</div>
                   <p className="text-muted-foreground italic">
-                    "Promote our new Cascara Nitro Cold Brew for Bengaluru weekend footfall."
+                    &quot;Promote our new Cascara Nitro Cold Brew for Bengaluru weekend footfall.&quot;
                   </p>
                 </div>
                 <div className="p-3 rounded-lg bg-indigo-500/5 border border-indigo-500/20 text-xs">
@@ -298,13 +298,13 @@ export default function LandingPage() {
                 <div className="p-3 rounded-lg border border-border bg-card">
                   <div className="font-semibold text-foreground mb-1">Headline Hook</div>
                   <p className="text-muted-foreground">
-                    "Why standard coffee just stopped cutting it for Indiranagar's builders."
+                    &quot;Why standard coffee just stopped cutting it for Indiranagar&apos;s builders.&quot;
                   </p>
                 </div>
                 <div className="p-3 rounded-lg border border-border bg-card">
                   <div className="font-semibold text-foreground mb-1">Visual Image Prompt</div>
                   <p className="text-muted-foreground">
-                    "Warm morning sunlight pouring over a sleek glass of nitro cold brew with microfoam on a rustic wooden table."
+                    &quot;Warm morning sunlight pouring over a sleek glass of nitro cold brew with microfoam on a rustic wooden table.&quot;
                   </p>
                 </div>
                 <div className="p-3 rounded-lg border border-border bg-card">

@@ -5,11 +5,15 @@ export interface PublishValidationAccount {
   id: string;
   workspaceId: string;
   platform?: string;
+  externalId?: string | null;
   accountHandle: string;
+  authProvider?: string | null;
   status: string;
   isDemo: boolean;
   credential?: {
     accessToken?: string | null;
+    tokenExpiresAt?: Date | string | null;
+    authProvider?: string | null;
   } | null;
 }
 
@@ -143,6 +147,24 @@ export async function validatePublishRequest(
     };
   }
 
+  if (variant.status === "PUBLISHING") {
+    return {
+      isValid: false,
+      error: `Post variant for ${variant.platform} is already being published. Check its status before retrying.`,
+      isSimulated: !targetLive,
+      code: "PUBLISH_IN_PROGRESS",
+    };
+  }
+
+  if (variant.status === "UNKNOWN") {
+    return {
+      isValid: false,
+      error: `Meta may have published this ${variant.platform} post, but Social.ai did not receive confirmation. Verify the post in Instagram before retrying.`,
+      isSimulated: false,
+      code: "PUBLISH_OUTCOME_UNKNOWN",
+    };
+  }
+
   // Check if a successful non-simulated attempt already exists
   if (targetLive) {
     const existingSuccess = await prisma.publishingAttempt.findFirst({
@@ -176,8 +198,17 @@ export async function validatePublishRequest(
       };
     }
 
-    // Account must not be demo
-    if (account.isDemo && variant.platform.toUpperCase() !== "TELEGRAM") {
+    // Account must exist (not a missing-account sentinel) and not be demo
+    if (account.id === "no-live-account") {
+      return {
+        isValid: false,
+        error: `No live ${variant.platform} account is connected for this workspace. Connect one in Social Accounts.`,
+        isSimulated: false,
+        code: "ACCOUNT_NOT_CONNECTED",
+      };
+    }
+
+    if (account.isDemo) {
       return {
         isValid: false,
         error: "Demo social accounts cannot be used for live publishing.",
@@ -187,7 +218,15 @@ export async function validatePublishRequest(
     }
 
     // Account status must be CONNECTED
-    if (account.status !== "CONNECTED" && variant.platform.toUpperCase() !== "TELEGRAM") {
+    if (account.status !== "CONNECTED") {
+      if (account.status === "EXPIRED") {
+        return {
+          isValid: false,
+          error: `Social account @${account.accountHandle} (${variant.platform}) token has expired. Reconnect it in Social Accounts.`,
+          isSimulated: false,
+          code: "ACCOUNT_EXPIRED",
+        };
+      }
       return {
         isValid: false,
         error: `Social account @${account.accountHandle} (${variant.platform}) is not CONNECTED (status: ${account.status}).`,
@@ -196,36 +235,81 @@ export async function validatePublishRequest(
       };
     }
 
+    // Check stored token expiration when present
+    if (account.credential?.tokenExpiresAt) {
+      const expiresAtMs = new Date(account.credential.tokenExpiresAt).getTime();
+      if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) {
+        return {
+          isValid: false,
+          error: `Access token for @${account.accountHandle} (${variant.platform}) has expired. Reconnect it in Social Accounts.`,
+          isSimulated: false,
+          code: "ACCOUNT_EXPIRED",
+        };
+      }
+    }
+
     // Must have valid credentials
-    if (!account.credential?.accessToken && variant.platform.toUpperCase() !== "TELEGRAM") {
+    const platform = variant.platform.toUpperCase();
+    const authProvider = account.authProvider || account.credential?.authProvider;
+    const isInstagramLogin = authProvider === "INSTAGRAM_LOGIN";
+    const hasInstagramEnvCredentials =
+      platform === "INSTAGRAM" &&
+      !isInstagramLogin &&
+      Boolean(process.env.INSTAGRAM_ACCESS_TOKEN && (account.externalId || process.env.INSTAGRAM_USER_ID));
+    const hasTelegramEnvCredentials =
+      platform === "TELEGRAM" &&
+      Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHANNEL_ID);
+    const hasFacebookCredentials =
+      platform === "FACEBOOK" &&
+      Boolean(account.credential?.accessToken && account.externalId);
+    const hasLinkedInCredentials =
+      platform === "LINKEDIN" &&
+      Boolean(account.credential?.accessToken && account.externalId);
+
+    const hasCredentials =
+      Boolean(account.credential?.accessToken) ||
+      hasInstagramEnvCredentials ||
+      hasTelegramEnvCredentials ||
+      hasFacebookCredentials ||
+      hasLinkedInCredentials;
+
+    if (!hasCredentials) {
+      let hint = `Social account @${account.accountHandle} (${platform}) is missing valid access tokens.`;
+      if (platform === "FACEBOOK") {
+        hint = `Facebook Page '${account.accountHandle}' is missing a Page access token or Page ID. Reconnect via Meta OAuth.`;
+      } else if (platform === "LINKEDIN") {
+        hint = `LinkedIn account '${account.accountHandle}' is missing an access token or author URN. Reconnect via LinkedIn OAuth.`;
+      } else if (platform === "TELEGRAM") {
+        hint = `Telegram channel '${account.accountHandle}' has no stored credential. Verify the channel via Settings > Social Accounts.`;
+      } else if (platform === "INSTAGRAM") {
+        hint = `Instagram account @${account.accountHandle} has no access token. Reconnect via Meta OAuth.`;
+      }
       return {
         isValid: false,
-        error: `Social account @${account.accountHandle} (${variant.platform}) is missing valid access tokens.`,
+        error: hint,
         isSimulated: false,
         code: "CREDENTIAL_MISSING",
       };
     }
 
-    // Telegram-specific configuration check for LIVE mode
-    if (variant.platform.toUpperCase() === "TELEGRAM") {
-      const token = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
-      const channel = (process.env.TELEGRAM_CHANNEL_ID || "").trim();
-      if (!token || token === "your_telegram_bot_token") {
-        return {
-          isValid: false,
-          error: "TELEGRAM_BOT_TOKEN is not configured in .env.local. Set your bot token from @BotFather.",
-          isSimulated: false,
-          code: "TELEGRAM_TOKEN_MISSING",
-        };
-      }
-      if (!channel || channel === "@your_channel_username") {
-        return {
-          isValid: false,
-          error: "TELEGRAM_CHANNEL_ID is not configured in .env.local. Set your channel username or numeric ID.",
-          isSimulated: false,
-          code: "TELEGRAM_CHANNEL_MISSING",
-        };
-      }
+    // Facebook requires externalId (numeric Page ID) in addition to the token
+    if (platform === "FACEBOOK" && !account.externalId) {
+      return {
+        isValid: false,
+        error: `Facebook Page '${account.accountHandle}' is missing its Page ID. Reconnect via Meta OAuth to fix this.`,
+        isSimulated: false,
+        code: "CREDENTIAL_MISSING",
+      };
+    }
+
+    // LinkedIn requires externalId (author URN) in addition to the token
+    if (platform === "LINKEDIN" && !account.externalId) {
+      return {
+        isValid: false,
+        error: `LinkedIn account '${account.accountHandle}' is missing its author URN. Reconnect via LinkedIn OAuth.`,
+        isSimulated: false,
+        code: "CREDENTIAL_MISSING",
+      };
     }
 
     return {

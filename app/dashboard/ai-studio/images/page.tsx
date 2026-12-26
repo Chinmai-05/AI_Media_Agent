@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, Suspense } from "react";
+import React, { useState, useEffect, useCallback, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Sparkles,
@@ -13,10 +13,11 @@ import {
   ShieldCheck,
   RefreshCw,
   Wand2,
-  ExternalLink,
   Info,
 } from "lucide-react";
 import { useDemoMode } from "@/components/demo-mode-context";
+import type { ImageProviderStatus } from "@/lib/ai/image-providers";
+import { buildImageStudioPresentation } from "@/lib/ai/image-ui-status";
 
 function ImageStudioContent() {
   const router = useRouter();
@@ -31,26 +32,53 @@ function ImageStudioContent() {
   const [visualStyle, setVisualStyle] = useState("Photorealistic");
   const [aspectRatio, setAspectRatio] = useState<"1:1" | "4:5" | "16:9" | "9:16">("1:1");
   const [overlayText, setOverlayText] = useState("Cascara Nitro • Indiranagar");
+  const [negativePrompt, setNegativePrompt] = useState("");
+  const [numInferenceSteps, setNumInferenceSteps] = useState(25);
+  const [seed, setSeed] = useState("");
   const [showOverlay, setShowOverlay] = useState(true);
   const [loading, setLoading] = useState(false);
   const [savedToMedia, setSavedToMedia] = useState(false);
   const [businessName, setBusinessName] = useState("Brew Haven Cafe");
   const [industry, setIndustry] = useState("Specialty Coffee & Artisan Bakery");
 
-  const [generatedImage, setGeneratedImage] = useState<any>({
-    url: "https://images.unsplash.com/photo-1517701550927-30cf4ba1dba5?auto=format&fit=crop&w=1200&q=80",
-    aspectRatio: "1:1",
-    style: "Photorealistic",
-    isDemo: true,
-    provider: "Social.ai-CreativeCanvas-Demo",
-    attribution: "Demo Mode Asset (Unsplash Social Commercial License)",
-  });
+  const [generatedImage, setGeneratedImage] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
+  const [providerStatus, setProviderStatus] = useState<ImageProviderStatus | null>(null);
+  const [statusLoading, setStatusLoading] = useState<boolean>(false);
+  const [hfPhase, setHfPhase] = useState<"waiting" | "acquired" | null>(null);
+
+  const loadProviderStatus = useCallback(async (signal?: AbortSignal) => {
+    setStatusLoading(true);
+    try {
+      const modeParam = isDemoMode ? "DEMO" : "LIVE";
+      const res = await fetch(`/api/ai/image?mode=${modeParam}`, {
+        signal,
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const data: ImageProviderStatus = await res.json();
+        setProviderStatus(data);
+      }
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        console.warn("Could not inspect image provider status:", err);
+      }
+    } finally {
+      setStatusLoading(false);
+    }
+  }, [isDemoMode]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    loadProviderStatus(controller.signal);
+    return () => controller.abort();
+  }, [loadProviderStatus]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     async function loadWorkspaceInfo() {
       try {
-        const res = await fetch("/api/workspaces");
+        const res = await fetch("/api/workspaces", { signal: controller.signal });
         if (res.ok) {
           const resp = await res.json();
           const data = resp?.workspace || resp;
@@ -61,11 +89,14 @@ function ImageStudioContent() {
             setIndustry(data.businessProfile.industry);
           }
         }
-      } catch (err) {
-        console.warn("Could not load workspace profile:", err);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.warn("Could not load workspace profile:", err);
+        }
       }
     }
     loadWorkspaceInfo();
+    return () => controller.abort();
   }, []);
 
   const samplePrompts = [
@@ -100,9 +131,17 @@ function ImageStudioContent() {
   ];
 
   const handleGenerateImage = async () => {
+    if (loading) return;
     setError(null);
     setLoading(true);
     setSavedToMedia(false);
+    let phaseTimer: ReturnType<typeof setTimeout> | null = null;
+    if (!isDemoMode && providerStatus?.provider === "huggingface") {
+      setHfPhase("waiting");
+      phaseTimer = setTimeout(() => setHfPhase("acquired"), 2500);
+    } else {
+      setHfPhase(null);
+    }
     try {
       const res = await fetch("/api/ai/image", {
         method: "POST",
@@ -112,6 +151,9 @@ function ImageStudioContent() {
           visualStyle,
           aspectRatio,
           overlayText: showOverlay ? overlayText : undefined,
+          negativePrompt,
+          numInferenceSteps,
+          seed: seed ? Number(seed) : undefined,
           mode: isDemoMode ? "DEMO" : "LIVE",
         }),
       });
@@ -119,49 +161,101 @@ function ImageStudioContent() {
       const data = await res.json();
       if (res.ok) {
         setGeneratedImage(data);
+        if (data.mediaAssetId) {
+          setSavedToMedia(true);
+        }
       } else {
         setError(data.error || "Image generation failed");
+        if (data.state || data.provider) {
+          setProviderStatus((prev) => ({
+            mode: isDemoMode ? "DEMO" : "LIVE",
+            provider: data.provider || prev?.provider || "unconfigured",
+            displayName: prev?.displayName || "Live Image Provider",
+            shortLabel: prev?.shortLabel || "Image Service",
+            configured:
+              data.code !== "COLAB_CONFIG_MISSING" &&
+              data.code !== "HF_CONFIG_MISSING" &&
+              data.code !== "AI_IMAGE_KEY_MISSING",
+            reachable: false,
+            state: data.state || "offline",
+            missingEnvVars: Array.isArray(data.missingEnvVars) ? data.missingEnvVars : [],
+            message: data.error || "Image generation failed",
+          }));
+        }
       }
     } catch (e: any) {
       console.error("Image generation failed:", e);
       setError(e.message || "Image generation request failed");
     } finally {
+      if (phaseTimer) clearTimeout(phaseTimer);
+      setHfPhase(null);
       setLoading(false);
     }
   };
 
   const handleSaveToMedia = async () => {
-    if (!generatedImage?.url) return;
+    if (!generatedImage?.url || loading) return;
+    if (generatedImage.mediaAssetId) {
+      setSavedToMedia(true);
+      setTimeout(() => setSavedToMedia(false), 2500);
+      return;
+    }
     setLoading(true);
+    setError(null);
     try {
-      await fetch("/api/media", {
+      const res = await fetch("/api/media", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          filename: `ai-gen-${Date.now()}.jpg`,
+          filename: `ai-gen-${Date.now()}.png`,
           url: generatedImage.url,
           tags: `${visualStyle}, AI Generated, ${aspectRatio}, ${isDemoMode ? "DEMO" : "LIVE"}`,
+          sourceType: "AI_IMAGE",
         }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "Failed to save generated image to media library.");
+        return;
+      }
+      if (data.asset?.id) {
+        setGeneratedImage((prev: any) => ({
+          ...prev,
+          mediaAssetId: data.asset.id,
+          url: data.asset.storageUrl || prev.url,
+          storageProvider: data.asset.storageProvider,
+        }));
+      }
       setSavedToMedia(true);
       setTimeout(() => setSavedToMedia(false), 2500);
-    } catch (e) {
+    } catch (e: any) {
       console.error("Failed to save media asset:", e);
+      setError(e?.message || "Failed to save media asset.");
     } finally {
       setLoading(false);
     }
   };
 
   const handleAttachToPost = () => {
+    if (!generatedImage?.url) return;
     localStorage.setItem(
       "social_ai_composer_attached_image",
       JSON.stringify({
         url: generatedImage.url,
+        mediaAssetId: generatedImage.mediaAssetId || null,
         caption: overlayText,
       })
     );
     router.push("/dashboard/posts/new");
   };
+
+  const presentation = buildImageStudioPresentation({
+    isDemoMode,
+    status: providerStatus,
+    statusLoading,
+    lastError: error,
+    generationPhase: hfPhase,
+  });
 
   return (
     <div className="space-y-6">
@@ -180,18 +274,23 @@ function ImageStudioContent() {
           </p>
         </div>
 
-        {/* Dynamic Mode Badge */}
-        {isDemoMode ? (
-          <span className="text-xs font-semibold px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center gap-1.5 shadow-sm">
-            <ShieldAlert className="w-3.5 h-3.5" />
-            Demo Creative Engine Active
-          </span>
-        ) : (
-          <span className="text-xs font-semibold px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 shadow-sm">
+        {/* Dynamic Mode & Provider Status Badge */}
+        <span
+          className={`text-xs font-semibold px-3 py-1.5 rounded-full border flex items-center gap-1.5 shadow-sm ${
+            presentation.badgeVariant === "ready"
+              ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400"
+              : presentation.badgeVariant === "error"
+              ? "bg-destructive/10 border-destructive/20 text-destructive"
+              : "bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400"
+          }`}
+        >
+          {presentation.badgeVariant === "ready" ? (
             <ShieldCheck className="w-3.5 h-3.5" />
-            Live Mode Active (OpenAI DALL-E 3)
-          </span>
-        )}
+          ) : (
+            <ShieldAlert className="w-3.5 h-3.5" />
+          )}
+          {presentation.badgeLabel}
+        </span>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -237,6 +336,17 @@ function ImageStudioContent() {
                 className="w-full px-3 py-2 rounded-lg border border-border bg-background text-xs focus:ring-2 focus:ring-primary focus:outline-none leading-relaxed"
                 placeholder="Describe lighting, subject, angles, mood..."
               />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-muted-foreground mb-1">Negative prompt (optional)</label>
+                <input value={negativePrompt} onChange={(e) => setNegativePrompt(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-border bg-background text-xs" placeholder="blurry, distorted text" />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="text-xs text-muted-foreground">Steps (10–40)<input type="number" min={10} max={40} value={numInferenceSteps} onChange={(e) => setNumInferenceSteps(Number(e.target.value))} className="mt-1 w-full px-3 py-2 rounded-lg border border-border bg-background text-xs" /></label>
+                <label className="text-xs text-muted-foreground">Seed (optional)<input type="number" min={0} max={2147483647} value={seed} onChange={(e) => setSeed(e.target.value)} className="mt-1 w-full px-3 py-2 rounded-lg border border-border bg-background text-xs" placeholder="Random" /></label>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -303,14 +413,45 @@ function ImageStudioContent() {
             </div>
 
             {/* Engine Information Notice */}
-            <div className="p-3 rounded-xl bg-muted/40 border border-border/70 text-[11px] text-muted-foreground flex items-center gap-2">
-              <Info className="w-4 h-4 text-violet-500 shrink-0" />
-              <span>
-                {isDemoMode
-                  ? "Demo Mode: Zero API costs. Generates high-resolution commercial demo photography safely."
-                  : "Live Mode: Generates high-fidelity original artwork via OpenAI DALL-E 3 and saves to persistent storage."}
-              </span>
+            <div
+              className={`p-3 rounded-xl border text-[11px] flex items-start justify-between gap-2 ${
+                presentation.badgeVariant === "error"
+                  ? "bg-destructive/10 border-destructive/20 text-destructive"
+                  : presentation.badgeVariant === "warning" && !isDemoMode
+                  ? "bg-amber-500/10 border-amber-500/20 text-amber-700 dark:text-amber-300"
+                  : "bg-muted/40 border-border/70 text-muted-foreground"
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                <Info className="w-4 h-4 text-violet-500 shrink-0 mt-0.5" />
+                <span>{presentation.infoMessage}</span>
+              </div>
+              {presentation.showRecheck && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    loadProviderStatus();
+                  }}
+                  disabled={statusLoading}
+                  className="shrink-0 px-2 py-1 rounded-md border border-border/70 bg-background/60 hover:bg-background text-[10px] font-semibold text-foreground transition-colors disabled:opacity-50"
+                >
+                  {statusLoading ? "Checking..." : "Recheck"}
+                </button>
+              )}
             </div>
+
+            {!isDemoMode && !presentation.canGenerate && !error && presentation.showSwitchToDemo && (
+              <div className="flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={() => switchToDemo()}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 text-xs font-semibold hover:bg-amber-500/20 transition-colors"
+                >
+                  Switch to Demo Mode to test freely
+                </button>
+              </div>
+            )}
 
             {error && (
               <div className="p-3.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs leading-relaxed space-y-2">
@@ -319,7 +460,7 @@ function ImageStudioContent() {
                   Generation Notice
                 </div>
                 <div>{error}</div>
-                {!isDemoMode && error.includes("AI_IMAGE") && (
+                {!isDemoMode && (
                   <button
                     type="button"
                     onClick={() => switchToDemo()}
@@ -333,17 +474,11 @@ function ImageStudioContent() {
 
             <button
               onClick={handleGenerateImage}
-              disabled={loading}
+              disabled={loading || !presentation.canGenerate}
               className="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold transition-all flex items-center justify-center gap-2 shadow-md shadow-violet-600/20 disabled:opacity-50"
             >
               <Wand2 className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-              {loading
-                ? isDemoMode
-                  ? "Rendering Curated Visual..."
-                  : "Synthesizing with DALL-E 3..."
-                : isDemoMode
-                ? "Generate Demo Visual"
-                : "Generate Live AI Image"}
+              {loading ? presentation.generatingLabel : presentation.generateButtonLabel}
             </button>
           </div>
         </div>
@@ -365,11 +500,11 @@ function ImageStudioContent() {
             {/* Visual Canvas Display */}
             <div className="relative mx-auto rounded-xl overflow-hidden border border-border shadow-lg bg-black flex items-center justify-center max-h-[460px]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              {generatedImage?.url ? <img
                 src={generatedImage?.url}
                 alt={prompt}
                 className="w-full h-full object-cover max-h-[460px]"
-              />
+              /> : <div className="min-h-72 w-full flex items-center justify-center text-sm text-muted-foreground">Your generated image will appear here.</div>}
 
               {/* Dynamic Text Overlay */}
               {showOverlay && overlayText && (
@@ -382,11 +517,16 @@ function ImageStudioContent() {
               )}
             </div>
 
-            {/* Attribution / Mode note */}
-            {generatedImage?.attribution && (
-              <p className="text-[10px] text-muted-foreground text-center">
-                {generatedImage.attribution}
-              </p>
+            {/* Attribution / Mode & Storage status note */}
+            {(generatedImage?.attribution || generatedImage?.storageProvider) && (
+              <div className="flex flex-wrap items-center justify-center gap-2 text-[10px] text-muted-foreground">
+                {generatedImage?.storageProvider === "SUPABASE" && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
+                    Stored in Supabase HTTPS · Instagram Ready
+                  </span>
+                )}
+                {generatedImage?.attribution && <span>{generatedImage.attribution}</span>}
+              </div>
             )}
 
             {/* Action Buttons */}

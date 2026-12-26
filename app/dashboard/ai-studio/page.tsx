@@ -26,11 +26,11 @@ import {
   Edit3,
 } from "lucide-react";
 import { useDemoMode } from "@/components/demo-mode-context";
-import { PLATFORM_LIMITS } from "@/lib/publishing";
+import { PLATFORM_LIMITS } from "@/lib/publishing/limits";
 
 export default function AIStudioPage() {
   const router = useRouter();
-  const { isDemoMode } = useDemoMode();
+  const { isDemoMode, isLoading: demoLoading } = useDemoMode();
 
   // Primary Inputs
   const [topic, setTopic] = useState("Weekend Cascara Nitro Cold Brew Launch");
@@ -63,11 +63,12 @@ export default function AIStudioPage() {
   const [generatedResult, setGeneratedResult] = useState<any>(null);
   const [selectedPlatformTab, setSelectedPlatformTab] = useState("INSTAGRAM");
 
-  // Load workspace defaults on mount
+  // Load workspace defaults once on mount
   useEffect(() => {
+    const controller = new AbortController();
     async function loadWorkspaceData() {
       try {
-        const res = await fetch("/api/workspaces");
+        const res = await fetch("/api/workspaces", { signal: controller.signal });
         if (res.ok) {
           const data = await res.json();
           const ws = data?.workspace || data;
@@ -87,19 +88,23 @@ export default function AIStudioPage() {
             setTone(ws.brandKit.brandTone);
           }
         }
-      } catch (err) {
-        console.warn("Could not load workspace profile defaults:", err);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.warn("Could not load workspace profile defaults:", err);
+        }
       }
     }
 
     loadWorkspaceData();
+    return () => controller.abort();
+  }, []);
 
-    // In Demo mode, auto-generate initial preview for instant demonstration
-    // In Live mode, avoid unexpected automatic API token usage on initial mount
-    if (isDemoMode) {
+  // Wait until demo mode resolves before auto-generating an initial Demo preview
+  useEffect(() => {
+    if (!demoLoading && isDemoMode && !generatedResult && !loading) {
       handleGenerate();
     }
-  }, [isDemoMode]);
+  }, [demoLoading, isDemoMode]);
 
   const togglePlatform = (plat: string) => {
     setSelectedPlatforms((prev) =>
@@ -134,7 +139,8 @@ export default function AIStudioPage() {
 
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || "AI generation failed. Please review your settings.");
+        const provider = data.provider && data.model ? `${data.provider} (${data.model})` : "AI provider";
+        setError(data.error || `${provider} generation failed (HTTP ${res.status}). Check the server configuration and try again.`);
       } else {
         setGeneratedResult(data);
         setSavedPostId(null); // Reset draft ID for new generation
@@ -323,20 +329,21 @@ export default function AIStudioPage() {
           <p className="text-xs text-muted-foreground">
             Generate high-converting headlines, hooks, structured captions, and platform variants in seconds
           </p>
+          <Link href="/dashboard/ai-studio/video-script" className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline">
+            Create a Video Script →
+          </Link>
         </div>
 
         <div className="flex items-center gap-2">
           <span
-            className={`text-xs font-semibold px-3 py-1 rounded-full border flex items-center gap-1.5 ${
-              isDemoMode
+            className={`text-xs font-semibold px-3 py-1 rounded-full border flex items-center gap-1.5 ${isDemoMode
                 ? "bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400"
                 : "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
-            }`}
+              }`}
           >
             <span
-              className={`w-2 h-2 rounded-full ${
-                isDemoMode ? "bg-amber-500" : "bg-emerald-500"
-              }`}
+              className={`w-2 h-2 rounded-full ${isDemoMode ? "bg-amber-500" : "bg-emerald-500"
+                }`}
             />
             {isDemoMode ? "Demo Mode Active" : "Live Mode Active"}
           </span>
@@ -357,9 +364,9 @@ export default function AIStudioPage() {
             <span>AI Generation Error</span>
           </div>
           <p className="leading-relaxed">{error}</p>
-          {!isDemoMode && error.includes("AI_TEXT_API_KEY") && (
+          {!isDemoMode && (error.includes("AI_TEXT_API_KEY") || error.includes("GROQ_API_KEY")) && (
             <div className="pt-1.5 text-[11px] text-muted-foreground border-t border-destructive/10">
-              💡 <strong>Configuration Tip:</strong> Set <code className="px-1 py-0.5 rounded bg-muted">AI_TEXT_API_KEY</code> and <code className="px-1 py-0.5 rounded bg-muted">AI_TEXT_PROVIDER=gemini</code> (or openai) in your <code className="px-1 py-0.5 rounded bg-muted">.env</code> file, or toggle to <strong>Demo Mode</strong> using the shield switch in the top bar.
+              💡 <strong>Configuration Tip:</strong> Set the server-side key for your configured provider (`AI_TEXT_API_KEY` or `GROQ_API_KEY`) and set <code className="px-1 py-0.5 rounded bg-muted">AI_TEXT_PROVIDER</code> to <code>gemini</code>, <code>openai</code>, <code>openrouter</code>, or <code>groq</code> in your <code className="px-1 py-0.5 rounded bg-muted">.env</code> file, or toggle to <strong>Demo Mode</strong> using the shield switch in the top bar.
             </div>
           )}
         </div>
@@ -406,6 +413,7 @@ export default function AIStudioPage() {
                   <option>Event announcement</option>
                   <option>Festival greeting</option>
                   <option>Informational carousel</option>
+                  <option>Arbaz Alam</option>
                 </select>
               </div>
 
@@ -479,11 +487,10 @@ export default function AIStudioPage() {
                       key={p}
                       type="button"
                       onClick={() => togglePlatform(p)}
-                      className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
-                        isChecked
+                      className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${isChecked
                           ? "bg-primary text-primary-foreground shadow-sm"
                           : "bg-muted text-muted-foreground hover:bg-muted/80"
-                      }`}
+                        }`}
                     >
                       {p}
                     </button>
@@ -588,8 +595,8 @@ export default function AIStudioPage() {
                   ? "Generating Demo Campaign..."
                   : "Calling Live AI Provider..."
                 : isDemoMode
-                ? "Generate Demo AI Content"
-                : "Generate Live AI Content"}
+                  ? "Generate Demo AI Content"
+                  : "Generate Live AI Content"}
             </button>
           </div>
         </div>
@@ -621,11 +628,10 @@ export default function AIStudioPage() {
                     <button
                       key={v.platform}
                       onClick={() => setSelectedPlatformTab(v.platform)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                        selectedPlatformTab === v.platform
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedPlatformTab === v.platform
                           ? "bg-primary text-primary-foreground"
                           : "text-muted-foreground hover:text-foreground"
-                      }`}
+                        }`}
                     >
                       {v.platform}
                     </button>
@@ -634,11 +640,10 @@ export default function AIStudioPage() {
 
                 <div className="flex items-center gap-2">
                   <span
-                    className={`text-[11px] font-mono px-2 py-0.5 rounded ${
-                      isOverLimit
+                    className={`text-[11px] font-mono px-2 py-0.5 rounded ${isOverLimit
                         ? "bg-destructive/10 text-destructive font-bold"
                         : "text-muted-foreground"
-                    }`}
+                      }`}
                   >
                     {currentLength} / {currentPlatformLimit} chars
                   </span>
@@ -675,11 +680,10 @@ export default function AIStudioPage() {
                     rows={7}
                     value={activeVariant.caption}
                     onChange={(e) => handleUpdateActiveCaption(e.target.value)}
-                    className={`w-full p-4 rounded-xl border text-sm leading-relaxed font-sans focus:outline-none focus:ring-2 focus:ring-primary ${
-                      isOverLimit
+                    className={`w-full p-4 rounded-xl border text-sm leading-relaxed font-sans focus:outline-none focus:ring-2 focus:ring-primary ${isOverLimit
                         ? "border-destructive/60 bg-destructive/5"
                         : "border-border bg-muted/30"
-                    }`}
+                      }`}
                   />
 
                   {activeVariant.hashtags && (

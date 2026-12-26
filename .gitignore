@@ -36,3 +36,7 @@ next-env.d.ts
 # prisma dev db
 *.db
 *.db-journal
+
+# Ignore nested repository and macOS metadata
+social.ai/
+__MACOSX/

@@ -1,15 +1,17 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
-import { getCurrentWorkspace, getCurrentUser } from "@/lib/auth/session";
-import { publishToPlatform, validatePublishRequest } from "@/lib/publishing";
+import { getCurrentWorkspaceLite, getCurrentUser } from "@/lib/auth/session";
+import { executePostVariants } from "@/lib/publishing/orchestrator";
 
 export async function POST(
-  request: Request,
-  { params }: { params: { id: string } }
+  _request: Request,
+  { params }: { params: { id: string } },
 ) {
   try {
-    const user = await getCurrentUser();
-    const workspace = await getCurrentWorkspace();
+    const [user, workspace] = await Promise.all([
+      getCurrentUser(),
+      getCurrentWorkspaceLite(),
+    ]);
     if (!user || !workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -27,133 +29,34 @@ export async function POST(
       return NextResponse.json({ error: "Post not found" }, { status: 404 });
     }
 
-    // Server-side demo safety: fetch the authoritative workspace demoMode flag
-    const wsData = await prisma.workspace.findUnique({
-      where: { id: workspace.id },
-    });
-    const isWorkspaceDemoMode = wsData?.demoMode ?? true;
-
-    // Determine the effective mode
+    const isWorkspaceDemoMode = post.workspace?.demoMode ?? workspace.demoMode ?? true;
     const effectiveMode = (post.mode || (isWorkspaceDemoMode ? "DEMO" : "LIVE")) as "DEMO" | "LIVE";
-    const mediaUrls = post.media.map((m) => m.mediaAsset.storageUrl);
-    let allSucceeded = true;
-    let anySimulated = false;
 
-    for (const variant of post.variants) {
-      const account = post.workspace.socialAccounts.find(
-        (a) => a.platform.toUpperCase() === variant.platform.toUpperCase()
-      ) || {
-        id: "demo-account",
-        workspaceId: workspace.id,
-        platform: variant.platform,
-        accountHandle: `${workspace.slug}_${variant.platform.toLowerCase()}`,
-        isDemo: true,
-        status: "CONNECTED",
-        credential: null,
-      };
+    const execution = await executePostVariants({
+      post,
+      mode: effectiveMode,
+      isPublishNow: true,
+      userId: user.id,
+    });
 
-      // Comprehensive validation check before attempting publish
-      const validation = await validatePublishRequest({
-        workspaceId: workspace.id,
-        post,
-        variant,
-        account,
-        isPublishNow: true,
-        isLiveExecution: effectiveMode === "LIVE",
+    if (execution.allSucceeded) {
+      await prisma.scheduledJob.updateMany({
+        where: { postId: post.id, status: { in: ["QUEUED", "RETRYING", "FAILED"] } },
+        data: { status: "COMPLETED", lockedAt: null, lastError: null },
       });
-
-      if (!validation.isValid) {
-        console.warn(`[Publish Safety Guard] Blocked: ${validation.error}`);
-        await prisma.publishingAttempt.create({
-          data: {
-            postId: post.id,
-            platform: variant.platform,
-            status: "FAILED",
-            errorMessage: `[SAFETY CHECK FAILED] ${validation.error}`,
-            latencyMs: 0,
-            isSimulated: effectiveMode === "DEMO",
-          },
-        });
-        await prisma.postVariant.update({
-          where: { id: variant.id },
-          data: {
-            status: "FAILED",
-            errorMessage: validation.error,
-          },
-        });
-        allSucceeded = false;
-        continue;
-      }
-
-      const result = await publishToPlatform({
-        platform: variant.platform,
-        caption: variant.caption,
-        hashtags: variant.hashtags || undefined,
-        mediaUrls,
-        account,
-        mode: effectiveMode,
-      });
-
-      if (result.isSimulated) anySimulated = true;
-
-      await prisma.publishingAttempt.create({
-        data: {
-          postId: post.id,
-          platform: variant.platform,
-          status: result.success
-            ? result.isSimulated
-              ? "SIMULATED"
-              : "SUCCESS"
-            : "FAILED",
-          requestPayload: JSON.stringify({ caption: variant.caption, mediaUrls }),
-          responsePayload: JSON.stringify(result.details || {}),
-          externalId: result.externalId || null,
-          errorMessage: result.errorMessage || null,
-          latencyMs: result.latencyMs,
-          isSimulated: result.isSimulated,
-        },
-      });
-
-      if (result.success) {
-        await prisma.postVariant.update({
-          where: { id: variant.id },
-          data: {
-            status: "PUBLISHED",
-            publishedAt: new Date(),
-            externalPostId: result.externalId,
-          },
-        });
-      } else {
-        allSucceeded = false;
-        await prisma.postVariant.update({
-          where: { id: variant.id },
-          data: {
-            status: "FAILED",
-            errorMessage: result.errorMessage,
-          },
-        });
-      }
     }
 
-    const finalStatus = allSucceeded ? "PUBLISHED" : "FAILED";
-    await prisma.post.update({
-      where: { id: post.id },
-      data: {
-        status: finalStatus,
-        publishedAt: allSucceeded ? new Date() : null,
-      },
-    });
-
     return NextResponse.json({
-      success: allSucceeded,
-      isSimulated: anySimulated,
-      status: finalStatus,
+      success: execution.allSucceeded,
+      isSimulated: execution.anySimulated,
+      status: execution.finalPostStatus,
       mode: effectiveMode,
+      results: execution.variantResults,
     });
   } catch (err: any) {
     return NextResponse.json(
       { error: err.message || "Publishing operation failed" },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
-import { getCurrentWorkspace } from "@/lib/auth/session";
+import { getCurrentWorkspaceLite } from "@/lib/auth/session";
 import { cancelPostJob } from "@/lib/scheduling/queue";
 
 export async function GET(
@@ -8,7 +8,7 @@ export async function GET(
   { params }: { params: { id: string } }
 ) {
   try {
-    const workspace = await getCurrentWorkspace();
+    const workspace = await getCurrentWorkspaceLite();
     if (!workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -53,7 +53,7 @@ export async function PATCH(
   { params }: { params: { id: string } }
 ) {
   try {
-    const workspace = await getCurrentWorkspace();
+    const workspace = await getCurrentWorkspaceLite();
     if (!workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -63,58 +63,62 @@ export async function PATCH(
 
     const existing = await prisma.post.findFirst({
       where: { id: params.id, workspaceId: workspace.id },
+      include: { variants: true },
     });
 
     if (!existing) {
       return NextResponse.json({ error: "Post not found" }, { status: 404 });
     }
 
-    const updated = await prisma.post.update({
-      where: { id: params.id },
-      data: {
-        title: title !== undefined ? title : undefined,
-        content: content !== undefined ? content : undefined,
-        status: status !== undefined ? status : undefined,
-      },
-    });
-
+    const variantOps: Promise<any>[] = [];
     if (Array.isArray(data.variants)) {
       for (const v of data.variants) {
         const platform = v.platform?.toUpperCase();
         if (!platform) continue;
-        const existingVariant = await prisma.postVariant.findFirst({
-          where: { postId: params.id, platform },
-        });
+        const existingVariant = existing.variants.find((ev) => ev.platform.toUpperCase() === platform);
+        const formattedHashtags = v.hashtags
+          ? Array.isArray(v.hashtags)
+            ? v.hashtags.join(" ")
+            : v.hashtags
+          : existingVariant?.hashtags ?? null;
         if (existingVariant) {
-          await prisma.postVariant.update({
-            where: { id: existingVariant.id },
-            data: {
-              caption: v.caption !== undefined ? v.caption : existingVariant.caption,
-              hashtags: v.hashtags
-                ? Array.isArray(v.hashtags)
-                  ? v.hashtags.join(" ")
-                  : v.hashtags
-                : existingVariant.hashtags,
-            },
-          });
+          variantOps.push(
+            prisma.postVariant.update({
+              where: { id: existingVariant.id },
+              data: {
+                caption: v.caption !== undefined ? v.caption : existingVariant.caption,
+                hashtags: formattedHashtags,
+              },
+            }),
+          );
         } else {
-          await prisma.postVariant.create({
-            data: {
-              postId: params.id,
-              platform,
-              caption: v.caption || content || existing.content,
-              hashtags: v.hashtags
-                ? Array.isArray(v.hashtags)
-                  ? v.hashtags.join(" ")
-                  : v.hashtags
-                : null,
-              status: existing.status,
-              isDemo: existing.isDemo,
-            },
-          });
+          variantOps.push(
+            prisma.postVariant.create({
+              data: {
+                postId: params.id,
+                platform,
+                caption: v.caption || content || existing.content,
+                hashtags: formattedHashtags,
+                status: existing.status,
+                isDemo: existing.isDemo,
+              },
+            }),
+          );
         }
       }
     }
+
+    const [updated] = await Promise.all([
+      prisma.post.update({
+        where: { id: params.id },
+        data: {
+          title: title !== undefined ? title : undefined,
+          content: content !== undefined ? content : undefined,
+          status: status !== undefined ? status : undefined,
+        },
+      }),
+      ...variantOps,
+    ]);
 
     return NextResponse.json({ success: true, post: updated });
   } catch (err: any) {
@@ -130,7 +134,7 @@ export async function DELETE(
   { params }: { params: { id: string } }
 ) {
   try {
-    const workspace = await getCurrentWorkspace();
+    const workspace = await getCurrentWorkspaceLite();
     if (!workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

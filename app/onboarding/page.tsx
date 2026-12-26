@@ -435,7 +435,7 @@ export default function OnboardingPage() {
               </div>
               <h2 className="text-2xl font-bold text-foreground">Setup your publishing queue</h2>
               <p className="text-xs text-muted-foreground">
-                When you click "Add to Queue", Social.ai automatically schedules into these slots.
+                When you click &quot;Add to Queue&quot;, Social.ai automatically schedules into these slots.
               </p>
             </div>
 
@@ -481,7 +481,7 @@ export default function OnboardingPage() {
             </div>
             <div className="space-y-2">
               <h2 className="text-3xl font-extrabold text-foreground">
-                You're Ready to Publish!
+                You&apos;re Ready to Publish!
               </h2>
               <p className="text-sm text-muted-foreground max-w-md mx-auto leading-relaxed">
                 Your business profile for <strong>{business.businessName || personal.organizationName || "Your Workspace"}</strong> and brand tone have been configured.

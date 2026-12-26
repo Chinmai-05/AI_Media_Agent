@@ -88,6 +88,29 @@ export async function getCurrentUser() {
   return user;
 }
 
+export async function getCurrentWorkspaceLite(workspaceIdOverride?: string) {
+  const session = await getSession();
+  if (!session) return null;
+
+  const targetId = workspaceIdOverride || session.workspaceId;
+
+  const member = await prisma.workspaceMember.findFirst({
+    where: {
+      workspaceId: targetId,
+      userId: session.userId,
+    },
+    include: {
+      workspace: true,
+    },
+  });
+
+  if (!member) return null;
+  return {
+    ...member.workspace,
+    currentUserRole: member.role,
+  };
+}
+
 export async function getCurrentWorkspace(workspaceIdOverride?: string) {
   const session = await getSession();
   if (!session) return null;

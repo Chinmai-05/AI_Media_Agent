@@ -1,32 +1,33 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
-import { getCurrentWorkspace } from "@/lib/auth/session";
+import { getCurrentWorkspaceLite } from "@/lib/auth/session";
 import { calculateNextAvailableSlot } from "@/lib/scheduling/queue";
 
 export async function GET() {
   try {
-    const workspace = await getCurrentWorkspace();
+    const workspace = await getCurrentWorkspaceLite();
     if (!workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const queuedJobs = await prisma.scheduledJob.findMany({
-      where: {
-        status: { in: ["QUEUED", "PROCESSING", "RETRYING"] },
-        post: { workspaceId: workspace.id },
-      },
-      include: {
-        post: {
-          include: {
-            variants: true,
-            media: { include: { mediaAsset: true } },
+    const [queuedJobs, nextSlot] = await Promise.all([
+      prisma.scheduledJob.findMany({
+        where: {
+          status: { in: ["QUEUED", "PROCESSING", "RETRYING"] },
+          post: { workspaceId: workspace.id },
+        },
+        include: {
+          post: {
+            include: {
+              variants: true,
+              media: { include: { mediaAsset: true } },
+            },
           },
         },
-      },
-      orderBy: { runAt: "asc" },
-    });
-
-    const nextSlot = await calculateNextAvailableSlot(workspace.id);
+        orderBy: { runAt: "asc" },
+      }),
+      calculateNextAvailableSlot(workspace.id),
+    ]);
 
     return NextResponse.json({
       queuePaused: workspace.queuePaused,
@@ -47,7 +48,7 @@ export async function GET() {
 
 export async function PATCH(request: Request) {
   try {
-    const workspace = await getCurrentWorkspace();
+    const workspace = await getCurrentWorkspaceLite();
     if (!workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

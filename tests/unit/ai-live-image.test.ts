@@ -108,6 +108,18 @@ describe("Live and Demo AI Image Generation Unit & Safety Tests", () => {
     expect(result.mimeType).toBe("image/png");
   });
 
+  it("keeps Groq text configuration separate from the existing image provider", async () => {
+    process.env.AI_TEXT_PROVIDER = "groq";
+    process.env.GROQ_API_KEY = "groq-test-text-key";
+    process.env.AI_IMAGE_PROVIDER = "openai";
+    process.env.AI_IMAGE_API_KEY = "image-test-key";
+    const mockBase64 = Buffer.from("fake-png-content").toString("base64");
+    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ b64_json: mockBase64 }] }), { status: 200 }));
+    await generateImage({ prompt: "A studio product image", visualStyle: "Photorealistic", aspectRatio: "1:1", mode: "LIVE" });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0][0]).toBe("https://api.openai.com/v1/images/generations");
+  });
+
   // 4. Live Mode maps 9:16 and 4:5 aspect ratios to vertical dimensions
   it("Test 4: Live Mode correctly maps 9:16 aspect ratio to 1024x1792", async () => {
     process.env.AI_IMAGE_PROVIDER = "openai";
@@ -133,7 +145,7 @@ describe("Live and Demo AI Image Generation Unit & Safety Tests", () => {
   });
 
   // 5. Live Mode throws when credentials are not configured
-  it("Test 5: Live Mode throws clear configuration error when API key or provider is missing", async () => {
+  it("Test 5: Live Mode throws clear provider-specific error when provider or key is missing", async () => {
     delete process.env.AI_IMAGE_API_KEY;
     process.env.AI_IMAGE_PROVIDER = "demo";
 
@@ -144,7 +156,17 @@ describe("Live and Demo AI Image Generation Unit & Safety Tests", () => {
         aspectRatio: "1:1",
         mode: "LIVE",
       })
-    ).rejects.toThrow(/Live AI image generation requires AI_IMAGE_API_KEY and AI_IMAGE_PROVIDER/);
+    ).rejects.toThrow(/Live AI image generation requires AI_IMAGE_PROVIDER/);
+
+    process.env.AI_IMAGE_PROVIDER = "openai";
+    await expect(
+      generateImage({
+        prompt: "A delicious cappuccino",
+        visualStyle: "Photorealistic",
+        aspectRatio: "1:1",
+        mode: "LIVE",
+      })
+    ).rejects.toThrow(/requires AI_IMAGE_API_KEY/);
   });
 
   // 6. Live Mode throws on 401 unauthorized and never falls back silently to demo image

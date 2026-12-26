@@ -1,3 +1,5 @@
+import { ImageProviderError, resolveLiveImageProvider } from "./image-providers";
+
 export interface AIContentRequest {
   businessName?: string;
   businessDescription?: string;
@@ -20,6 +22,43 @@ export interface AIContentRequest {
     writingStyle?: string;
   };
   mode?: string; // "DEMO" | "LIVE"
+}
+
+export interface VideoScriptRequest {
+  topic: string;
+  purpose: string;
+  audience: string;
+  platform: string;
+  durationSeconds: number;
+  tone: string;
+  language: string;
+  callToAction: string;
+  brandDetails?: string;
+  keywords?: string[];
+  instructions?: string;
+  regenerate?: { section: string; sceneIndex?: number; currentScript: unknown };
+}
+
+export interface VideoScriptScene {
+  sceneNumber: number;
+  startSeconds: number;
+  endSeconds: number;
+  durationSeconds: number;
+  visualDirection: string;
+  cameraDirection: string;
+  dialogue: string;
+  onScreenText: string;
+  transition: string;
+}
+
+export interface VideoScript {
+  videoTitle: string;
+  hook: string;
+  scenes: VideoScriptScene[];
+  completeVoiceOver: string;
+  callToAction: string;
+  caption: string;
+  hashtags: string[];
 }
 
 export interface PlatformVariantOutput {
@@ -57,6 +96,9 @@ export interface AIImageRequest {
   overlayText?: string;
   destinationPlatform?: string;
   mode?: string;
+  negativePrompt?: string;
+  numInferenceSteps?: number;
+  seed?: number;
 }
 
 export interface AIImageResponse {
@@ -373,11 +415,12 @@ export async function generateContent(
 
   if (mode === "LIVE") {
     const provider = (process.env.AI_TEXT_PROVIDER || "").toLowerCase().trim();
-    const apiKey = process.env.AI_TEXT_API_KEY?.trim();
+    const apiKey = provider === "groq" ? process.env.GROQ_API_KEY?.trim() : process.env.AI_TEXT_API_KEY?.trim();
 
     if (!provider || provider === "demo" || !apiKey) {
+      if (provider === "groq" && !apiKey) throw new Error("Groq text generation requires GROQ_API_KEY in the server environment.");
       throw new Error(
-        "Live AI generation requires AI_TEXT_API_KEY and AI_TEXT_PROVIDER (e.g. 'gemini' or 'openai') configured in server environment."
+        "Live AI generation requires AI_TEXT_PROVIDER and its server-side provider key (AI_TEXT_API_KEY or GROQ_API_KEY for Groq)."
       );
     }
 
@@ -389,8 +432,16 @@ export async function generateContent(
       return await generateOpenAIContent(req, apiKey);
     }
 
+    if (provider === "openrouter") {
+      return await generateOpenRouterContent(req, apiKey);
+    }
+
+    if (provider === "groq") {
+      return await generateGroqContent(req, apiKey);
+    }
+
     throw new Error(
-      `Unsupported live AI text provider: '${provider}'. Supported providers are 'gemini' and 'openai'.`
+      `Unsupported live AI text provider: '${provider}'. Supported providers are 'gemini', 'openai', 'openrouter', and 'groq'.`
     );
   }
 
@@ -503,41 +554,21 @@ export async function generateGeminiContent(
   const model = process.env.AI_TEXT_MODEL || "gemini-3.8-flash";
   const prompt = buildCampaignPrompt(req);
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const data = await requestTextGeneration({
+    provider: "Gemini", model, endpoint,
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        temperature: 0.7,
+        maxOutputTokens: 8192,
+      },
+    }),
+  });
 
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        signal: controller.signal,
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: "application/json",
-            temperature: 0.7,
-            maxOutputTokens: 8192,
-          },
-        }),
-      }
-    );
-
-    if (!res.ok) {
-      if (res.status === 401 || res.status === 403) {
-        throw new Error("Invalid or unauthorized Gemini API key. Please check your AI_TEXT_API_KEY.");
-      }
-      if (res.status === 429) {
-        throw new Error("Gemini API rate limit exceeded or quota exhausted. Please try again shortly.");
-      }
-      const errorBody = await res.json().catch(() => ({}));
-      throw new Error(
-        errorBody.error?.message || `Gemini API request failed with status ${res.status}.`
-      );
-    }
-
-    const data = await res.json();
     const candidate = data?.candidates?.[0];
     if (!candidate || !candidate.content?.parts?.[0]?.text) {
       throw new Error("Gemini API returned an empty generation response.");
@@ -547,13 +578,11 @@ export async function generateGeminiContent(
     const parsed = cleanAndParseJson(text);
 
     return normalizeAIContentOutput(parsed, req, "Google Gemini", model);
-  } catch (err: any) {
-    if (err.name === "AbortError") {
-      throw new Error("Gemini generation request timed out after 25 seconds. Please try again.");
-    }
-    throw err;
-  } finally {
-    clearTimeout(timeout);
+  } catch (err) {
+    if (err instanceof AIProviderError) throw err;
+    throw new AIProviderError(`Gemini returned a response that Social.ai could not parse: ${err instanceof Error ? err.message : "invalid response"}`, {
+      provider: "Gemini", model, endpoint, code: "INVALID_PROVIDER_RESPONSE",
+    });
   }
 }
 
@@ -564,18 +593,14 @@ async function generateOpenAIContent(
   const model = process.env.AI_TEXT_MODEL || "gpt-4o-mini";
   const prompt = buildCampaignPrompt(req);
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
-
-  try {
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
+  const endpoint = "https://api.openai.com/v1/chat/completions";
+  const data = await requestTextGeneration({
+    provider: "OpenAI", model, endpoint,
+    headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
+    },
+    body: JSON.stringify({
         model,
         messages: [
           {
@@ -590,23 +615,10 @@ async function generateOpenAIContent(
         ],
         response_format: { type: "json_object" },
         temperature: 0.7,
-      }),
-    });
+    }),
+  });
 
-    if (!res.ok) {
-      if (res.status === 401 || res.status === 403) {
-        throw new Error("Invalid or unauthorized OpenAI API key. Please check your AI_TEXT_API_KEY.");
-      }
-      if (res.status === 429) {
-        throw new Error("OpenAI API rate limit or quota exceeded. Please try again shortly.");
-      }
-      const errorBody = await res.json().catch(() => ({}));
-      throw new Error(
-        errorBody.error?.message || `OpenAI API request failed with status ${res.status}.`
-      );
-    }
-
-    const data = await res.json();
+  try {
     const content = data.choices?.[0]?.message?.content;
     if (!content) {
       throw new Error("OpenAI API returned an empty generation response.");
@@ -614,14 +626,393 @@ async function generateOpenAIContent(
 
     const parsed = cleanAndParseJson(content);
     return normalizeAIContentOutput(parsed, req, "OpenAI", model);
-  } catch (err: any) {
-    if (err.name === "AbortError") {
-      throw new Error("OpenAI generation request timed out after 25 seconds. Please try again.");
-    }
-    throw err;
-  } finally {
-    clearTimeout(timeout);
+  } catch (err) {
+    if (err instanceof AIProviderError) throw err;
+    throw new AIProviderError(`OpenAI returned a response that Social.ai could not parse: ${err instanceof Error ? err.message : "invalid response"}`, {
+      provider: "OpenAI", model, endpoint, code: "INVALID_PROVIDER_RESPONSE",
+    });
   }
+}
+
+async function generateOpenRouterContent(req: AIContentRequest, apiKey: string): Promise<AIContentResponse> {
+  const model = process.env.AI_TEXT_MODEL || "minimax/minimax-m3.1-flash:free";
+  const prompt = buildCampaignPrompt(req);
+  const endpoint = "https://openrouter.ai/api/v1/chat/completions";
+  const data = await requestTextGeneration({
+    provider: "OpenRouter", model, endpoint,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: "system", content: "You are an elite social media director and copywriter for Social.ai. Output strictly valid JSON." },
+        { role: "user", content: prompt },
+      ],
+      response_format: { type: "json_object" }, temperature: 0.7, max_tokens: 8192, stream: false,
+    }),
+    validatePayload: (payload, attempt) => validateOpenRouterPayload(payload, { model, endpoint, attempt }),
+  });
+  try {
+    const content = extractOpenRouterText(data.choices[0].message.content);
+    return normalizeAIContentOutput(cleanAndParseJson(content), req, "OpenRouter", model);
+  } catch (err) {
+    if (err instanceof AIProviderError) throw err;
+    throw new AIProviderError(`OpenRouter returned malformed campaign JSON: ${err instanceof Error ? err.message : "invalid response"}`, {
+      provider: "OpenRouter", model, endpoint, code: "INVALID_PROVIDER_RESPONSE",
+    });
+  }
+}
+
+function extractOpenRouterText(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .filter((block: any) => block && (block.type === "text" || block.type === "output_text") && typeof block.text === "string")
+      .map((block: any) => block.text)
+      .join("")
+      .trim();
+  }
+  return "";
+}
+
+const DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b";
+const GROQ_CHAT_COMPLETIONS_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
+
+function validateGroqPayload(payload: any, context: { model: string; endpoint: string; attempt: number }): AIProviderError | undefined {
+  if (payload?.error) {
+    const providerMessage = typeof payload.error.message === "string" ? payload.error.message : "Groq returned an API error.";
+    const providerCode = String(payload.error.code || payload.error.status || "");
+    const retryable = /temporar|overload|timeout|rate.?limit|capacity|unavailable|upstream error/i.test(`${providerMessage} ${providerCode}`)
+      && !/quota|billing|invalid.?key|unauthor/i.test(`${providerMessage} ${providerCode}`);
+    const authFailure = /auth|invalid.?key|unauthor/i.test(`${providerMessage} ${providerCode}`);
+    return new AIProviderError(authFailure
+      ? `Groq rejected the configured credentials. Check GROQ_API_KEY. Provider response: ${providerMessage}`
+      : `Groq reported an API error despite HTTP 200: ${providerMessage}`, {
+      provider: "Groq", model: context.model, endpoint: context.endpoint,
+      providerCode, code: authFailure ? "PROVIDER_AUTH_ERROR" : "PROVIDER_RESPONSE_ERROR",
+      retryable, attempts: context.attempt,
+    });
+  }
+
+  const choice = payload?.choices?.[0];
+  if (!choice || !choice.message || typeof choice.message !== "object") {
+    return new AIProviderError("Groq returned no chat completion choice. Check the configured model and Groq service status.", {
+      provider: "Groq", model: context.model, endpoint: context.endpoint, code: "INVALID_PROVIDER_RESPONSE", attempts: context.attempt,
+    });
+  }
+  const content = choice.message.content;
+  if (typeof content === "string" && content.trim()) return undefined;
+  const finishReason = String(choice.finish_reason ?? "not provided");
+  return new AIProviderError(`Groq returned an empty text completion (model=${context.model}, finish_reason=${finishReason}). Check the model's output limits and try again.`, {
+    provider: "Groq", model: context.model, endpoint: context.endpoint,
+    code: "EMPTY_PROVIDER_RESPONSE", retryable: /^(error|unknown)$/i.test(finishReason), attempts: context.attempt,
+  });
+}
+
+async function generateGroqContent(req: AIContentRequest, apiKey: string): Promise<AIContentResponse> {
+  const model = process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL;
+  const endpoint = GROQ_CHAT_COMPLETIONS_ENDPOINT;
+  const data = await requestTextGeneration({
+    provider: "Groq", model, endpoint,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: "system", content: "You are an elite social media director and copywriter for Social.ai. Output strictly valid JSON." },
+        { role: "user", content: buildCampaignPrompt(req) },
+      ],
+      response_format: { type: "json_object" }, temperature: 0.7, max_completion_tokens: 8192, stream: false,
+    }),
+    validatePayload: (payload, attempt) => validateGroqPayload(payload, { model, endpoint, attempt }),
+  });
+  const content = data.choices[0].message.content;
+  try {
+    return normalizeAIContentOutput(cleanAndParseJson(content), req, "Groq", model);
+  } catch (error) {
+    if (error instanceof AIProviderError) throw error;
+    throw new AIProviderError(`Groq returned malformed campaign JSON: ${error instanceof Error ? error.message : "invalid response"}`, {
+      provider: "Groq", model, endpoint, code: "INVALID_PROVIDER_RESPONSE",
+    });
+  }
+}
+
+function validateOpenRouterPayload(payload: any, context: { model: string; endpoint: string; attempt: number }): AIProviderError | undefined {
+  const error = payload?.error;
+  if (error) {
+    const providerMessage = typeof error.message === "string" ? error.message : "OpenRouter returned a provider error.";
+    const metadata = error.metadata || {};
+    const providerCode = String(error.code || error.status || "");
+    const metadataSummary = [metadata.provider_name, metadata.provider_error].filter((value) => typeof value === "string").join(": ");
+    const transient = /temporar|overload|timeout|rate.?limit|capacity|unavailable|upstream error/i.test(`${providerMessage} ${providerCode} ${metadataSummary}`);
+    const authFailure = /auth|invalid.?key|unauthor/i.test(`${providerMessage} ${providerCode}`);
+    const errorMessage = authFailure
+      ? `OpenRouter rejected the configured credentials. Check AI_TEXT_API_KEY. Provider response: ${providerMessage}`
+      : `OpenRouter reported an API error despite HTTP 200${metadataSummary ? ` (${metadataSummary})` : ""}: ${providerMessage}`;
+    return new AIProviderError(errorMessage, {
+      provider: "OpenRouter", model: context.model, endpoint: context.endpoint,
+      status: typeof error.status === "number" ? error.status : undefined,
+      providerCode,
+      code: authFailure ? "PROVIDER_AUTH_ERROR" : "PROVIDER_RESPONSE_ERROR",
+      retryable: transient && !/quota|billing|invalid.?key|unauthor/i.test(`${providerMessage} ${providerCode}`), attempts: context.attempt,
+    });
+  }
+
+  const choice = payload?.choices?.[0];
+  if (!choice || !choice.message || typeof choice.message !== "object") {
+    return new AIProviderError("OpenRouter returned a successful HTTP response with no chat completion choice. Check the selected model and provider availability.", {
+      provider: "OpenRouter", model: context.model, endpoint: context.endpoint, code: "INVALID_PROVIDER_RESPONSE", attempts: context.attempt,
+    });
+  }
+  if (extractOpenRouterText(choice.message.content)) return undefined;
+
+  const finishReason = choice.finish_reason ?? "not provided";
+  const nativeFinishReason = choice.native_finish_reason ?? choice.message.native_finish_reason;
+  const usage = payload.usage || {};
+  const completionTokens = Number(usage.completion_tokens ?? 0);
+  const reasoningTokens = Number(usage.completion_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens ?? 0);
+  const outputLimit = Number(usage.completion_tokens_details?.max_tokens ?? usage.max_tokens ?? 8192);
+  const reasoningConsumedBudget = reasoningTokens > 0 && reasoningTokens >= outputLimit;
+  const exhaustedOutputLimit = String(finishReason).toLowerCase() === "length";
+  const diagnostic = `model=${context.model}, finish_reason=${String(finishReason)}${nativeFinishReason ? `, native_finish_reason=${String(nativeFinishReason)}` : ""}, completion_tokens=${completionTokens}, reasoning_tokens=${reasoningTokens}, output_budget=${outputLimit}, reasoning_present=${typeof choice.message.reasoning === "string" && choice.message.reasoning.length > 0}, reasoning_consumed_budget=${reasoningConsumedBudget}`;
+  const retryable = !exhaustedOutputLimit && (finishReason === "not provided" || /^(error|unknown)$/i.test(String(finishReason)));
+  const message = exhaustedOutputLimit
+    ? `OpenRouter returned no final content because generation stopped at the output-token limit; ${reasoningConsumedBudget ? "reasoning consumed the output budget" : "the response used its output budget"}. Review the task size or output-token limit and retry. (${diagnostic})`
+    : `OpenRouter returned no final content. Check model/provider availability and generation limits. (${diagnostic})`;
+  return new AIProviderError(message, {
+    provider: "OpenRouter", model: context.model, endpoint: context.endpoint,
+    providerCode: nativeFinishReason ? String(nativeFinishReason) : undefined,
+    code: exhaustedOutputLimit ? "OUTPUT_TOKEN_LIMIT" : "EMPTY_PROVIDER_RESPONSE",
+    retryable, attempts: context.attempt,
+  });
+}
+
+export class AIProviderError extends Error {
+  provider: string;
+  model: string;
+  endpoint: string;
+  status?: number;
+  providerCode?: string;
+  code: string;
+  retryable: boolean;
+  attempts: number;
+
+  constructor(message: string, info: { provider: string; model: string; endpoint: string; status?: number; providerCode?: string; code?: string; retryable?: boolean; attempts?: number }) {
+    super(message);
+    this.name = "AIProviderError";
+    this.provider = info.provider;
+    this.model = info.model;
+    this.endpoint = info.endpoint;
+    this.status = info.status;
+    this.providerCode = info.providerCode;
+    this.code = info.code || "AI_PROVIDER_ERROR";
+    this.retryable = Boolean(info.retryable);
+    this.attempts = info.attempts || 1;
+  }
+}
+
+function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
+}
+
+function wait(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function describeUnexpectedResponseBody(body: string, contentType: string | null) {
+  const trimmed = body.trimStart();
+  const empty = body.trim().length === 0;
+  const format = empty ? "empty" : /^(?:\uFEFF)?\s*(?:\{|\[)/.test(body) ? "json-like" : /^\s*(?:event:|data:)/i.test(body) ? "server-sent-events" : /^\s*<!doctype\s+html|^\s*<html\b/i.test(body) ? "html" : "other";
+  // Never include provider payload text: it can contain user prompts or generated content.
+  // The format marker is sufficient to distinguish gateways/pages from API JSON safely.
+  const safePreview = format === "html" ? (trimmed.match(/^<(?:!doctype|html|head|body|title|h[1-6])\b/i)?.[0] || "<html markup omitted>") : "omitted to protect prompt and response content";
+  return { empty, format, safePreview, contentType: contentType || "not provided" };
+}
+
+async function requestTextGeneration(args: {
+  provider: string; model: string; endpoint: string; headers: Record<string, string>; body: string;
+  validatePayload?: (payload: any, attempt: number) => AIProviderError | undefined;
+}): Promise<any> {
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25000);
+    try {
+      const response = await fetch(args.endpoint, {
+        method: "POST", headers: args.headers, body: args.body, signal: controller.signal,
+      });
+      let payload: any;
+      const hasRawBodyReader = typeof response.text === "function";
+      const rawBody = hasRawBodyReader ? await response.text() : "";
+      try {
+        if (!hasRawBodyReader) {
+          // Compatibility for lightweight legacy Response mocks; real Fetch responses
+          // always take the single-read text path above.
+          payload = await response.json();
+        } else {
+          payload = JSON.parse(rawBody);
+        }
+      } catch {
+        if (response.ok) {
+          const diagnostic = describeUnexpectedResponseBody(rawBody, response.headers.get("content-type"));
+          const isStream = diagnostic.format === "server-sent-events" || /text\/event-stream/i.test(diagnostic.contentType);
+          const isHtml = diagnostic.format === "html" || /text\/html/i.test(diagnostic.contentType);
+          const reason = isStream
+            ? "returned an unexpected streaming response although Social.ai requested a complete response"
+            : isHtml
+            ? "returned an HTML response instead of its JSON API response"
+            : diagnostic.empty
+            ? "returned an empty response body"
+            : "returned malformed JSON with a successful HTTP status";
+          throw new AIProviderError(`${args.provider} ${reason}. Check provider availability, proxy configuration, and the server response format. (stage=raw_http_body, model=${args.model}, HTTP ${response.status}, Content-Type=${diagnostic.contentType}, body_empty=${diagnostic.empty}, body_format=${diagnostic.format}, preview=${diagnostic.safePreview}, attempt=${attempt}/${maxAttempts})`, {
+            provider: args.provider, model: args.model, endpoint: args.endpoint, status: response.status,
+            code: isStream ? "UNEXPECTED_STREAM_RESPONSE" : isHtml ? "UNEXPECTED_PROVIDER_CONTENT_TYPE" : diagnostic.empty ? "EMPTY_HTTP_RESPONSE" : "MALFORMED_PROVIDER_JSON", attempts: attempt,
+          });
+        }
+        payload = {};
+      }
+      if (!response.ok) {
+        const providerMessage = payload?.error?.message || `${args.provider} returned HTTP ${response.status}.`;
+        const lowerMessage = String(providerMessage).toLowerCase();
+        const providerCode = payload?.error?.status || payload?.error?.code;
+        const lowerProviderCode = String(providerCode || "").toLowerCase();
+        const lowerDetails = JSON.stringify(payload?.error?.details || []).toLowerCase();
+        const quotaExhausted = /quota|billing|daily limit|monthly limit|exceeded.*plan|insufficient_quota/.test(`${lowerMessage} ${lowerProviderCode} ${lowerDetails}`);
+        const modelUnavailable = response.status === 404 || /(?:model|endpoint).*(?:not found|unavailable|no endpoints)|no endpoints.*(?:model|available)/.test(lowerMessage);
+        const retryable = (response.status === 429 && !quotaExhausted) || (response.status >= 500 && response.status <= 599 && response.status !== 501 && response.status !== 505);
+        const message = response.status === 401 || response.status === 403
+          ? `Invalid or unauthorized ${args.provider} API key. Please check ${args.provider === "Groq" ? "GROQ_API_KEY" : "AI_TEXT_API_KEY"}. Provider response: ${providerMessage}`
+          : modelUnavailable
+          ? `${args.provider} could not find or access model '${args.model}'. Verify AI_TEXT_MODEL in the provider's current model catalogue. Provider response: ${providerMessage}`
+          : response.status === 429 && quotaExhausted
+          ? `${args.provider} reports an exhausted quota or billing limit. Check your account limits and billing; the request was not retried. Provider response: ${providerMessage}`
+          : response.status === 429
+          ? `${args.provider} rate-limited the request. Please retry after the limit resets. Provider response: ${providerMessage}`
+          : providerMessage;
+        const error = new AIProviderError(message, {
+          provider: args.provider, model: args.model, endpoint: args.endpoint,
+          status: response.status, providerCode: String(providerCode || ""),
+          code: quotaExhausted ? "QUOTA_EXHAUSTED" : modelUnavailable ? "MODEL_UNAVAILABLE" : response.status === 429 ? "RATE_LIMITED" : response.status >= 500 ? "PROVIDER_UNAVAILABLE" : "PROVIDER_REQUEST_FAILED",
+          retryable, attempts: attempt,
+        });
+        if (!retryable || attempt === maxAttempts) throw error;
+        const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
+        const backoff = 400 * (2 ** (attempt - 1)) + Math.random() * 300;
+        // Retry-After is a minimum delay specified by the provider and takes precedence over local backoff.
+        await wait(Math.max(retryAfter ?? 0, backoff));
+        continue;
+      }
+      const payloadError = args.validatePayload?.(payload, attempt);
+      if (payloadError) {
+        if (!payloadError.retryable || attempt === maxAttempts) {
+          payloadError.attempts = attempt;
+          throw payloadError;
+        }
+        await wait(400 * (2 ** (attempt - 1)) + Math.random() * 300);
+        continue;
+      }
+      return payload;
+    } catch (err: any) {
+      if (err instanceof AIProviderError) throw err;
+      if (err?.name === "AbortError") {
+        throw new AIProviderError(`${args.provider} request timed out after 25 seconds. Retry once the service is responsive.`, {
+          provider: args.provider, model: args.model, endpoint: args.endpoint, code: "PROVIDER_TIMEOUT",
+        });
+      }
+      if (attempt === maxAttempts) {
+        throw new AIProviderError(`Network error contacting ${args.provider}: ${err instanceof Error ? err.message : "request failed"}`, {
+          provider: args.provider, model: args.model, endpoint: args.endpoint, code: "PROVIDER_NETWORK_ERROR", attempts: attempt,
+        });
+      }
+      await wait(400 * (2 ** (attempt - 1)) + Math.random() * 300);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  throw new Error("AI request did not complete.");
+}
+
+export async function generateVideoScript(req: VideoScriptRequest): Promise<{
+  script: VideoScript;
+  provider: string;
+  model: string;
+}> {
+  const provider = (process.env.AI_TEXT_PROVIDER || "").trim().toLowerCase();
+  const apiKey = provider === "groq" ? process.env.GROQ_API_KEY?.trim() : process.env.AI_TEXT_API_KEY?.trim();
+  if (!provider || provider === "demo" || !apiKey) {
+    throw new Error(provider === "groq"
+      ? "Groq video-script generation requires GROQ_API_KEY in the server environment."
+      : "Video Script Generator requires a configured live text provider. Set AI_TEXT_PROVIDER and AI_TEXT_API_KEY, then switch the workspace to Live mode.");
+  }
+
+  const model = provider === "groq" ? process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL : process.env.AI_TEXT_MODEL || (provider === "gemini" ? "gemini-3.8-flash" : provider === "openrouter" ? "minimax/minimax-m3.1-flash:free" : "gpt-4o-mini");
+  let endpoint: string;
+  let headers: Record<string, string>;
+  let body: string;
+  const prompt = buildVideoScriptPrompt(req);
+
+  if (provider === "gemini") {
+    endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    headers = { "Content-Type": "application/json", "x-goog-api-key": apiKey };
+    body = JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: "application/json", temperature: 0.7, maxOutputTokens: 8192 },
+    });
+  } else if (provider === "openai" || provider === "openrouter" || provider === "groq") {
+    endpoint = provider === "openrouter" ? "https://openrouter.ai/api/v1/chat/completions" : provider === "groq" ? GROQ_CHAT_COMPLETIONS_ENDPOINT : "https://api.openai.com/v1/chat/completions";
+    headers = { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` };
+      body = JSON.stringify({
+      model,
+      messages: [
+        { role: "system", content: "You are a professional short-form and long-form video scriptwriter. Return only valid JSON matching the requested schema." },
+        { role: "user", content: prompt },
+      ],
+      response_format: { type: "json_object" }, temperature: 0.7,
+      ...(provider === "groq" ? { max_completion_tokens: 8192, stream: false } : { max_tokens: 8192 }),
+      ...(provider === "openrouter" ? { stream: false } : {}),
+    });
+  } else {
+    throw new Error(`Unsupported live AI text provider: '${provider}'. Configure 'gemini', 'openai', 'openrouter', or 'groq'; Social.ai will not switch providers automatically.`);
+  }
+
+  const providerName = provider === "gemini" ? "Gemini" : provider === "openrouter" ? "OpenRouter" : provider === "groq" ? "Groq" : "OpenAI";
+  const payload = await requestTextGeneration({
+    provider: providerName, model, endpoint, headers, body,
+    ...(provider === "openrouter" ? { validatePayload: (data, attempt) => validateOpenRouterPayload(data, { model, endpoint, attempt }) } : {}),
+    ...(provider === "groq" ? { validatePayload: (data, attempt) => validateGroqPayload(data, { model, endpoint, attempt }) } : {}),
+  });
+  const text = provider === "gemini" ? payload?.candidates?.[0]?.content?.parts?.[0]?.text : provider === "openrouter"
+    ? extractOpenRouterText(payload?.choices?.[0]?.message?.content)
+    : payload?.choices?.[0]?.message?.content;
+  if (typeof text !== "string" || !text.trim()) {
+    throw new AIProviderError("The configured provider returned no video script content.", { provider, model, endpoint, code: "EMPTY_PROVIDER_RESPONSE" });
+  }
+
+  let raw: any;
+  try {
+    raw = cleanAndParseJson(text);
+  } catch (error) {
+    throw new AIProviderError(`The configured provider returned invalid script JSON: ${error instanceof Error ? error.message : "parse error"}`, { provider, model, endpoint, code: "INVALID_PROVIDER_RESPONSE" });
+  }
+  const script = raw as VideoScript;
+  const validScene = (scene: any) => scene && Number.isFinite(scene.startSeconds) && Number.isFinite(scene.endSeconds) && Number.isFinite(scene.durationSeconds)
+    && ["visualDirection", "cameraDirection", "dialogue", "onScreenText", "transition"].every((key) => typeof scene[key] === "string");
+  if (!script || typeof script.videoTitle !== "string" || !script.videoTitle.trim() || typeof script.hook !== "string" || !script.hook.trim()
+      || !Array.isArray(script.scenes) || script.scenes.length < 1 || script.scenes.length > 30 || !script.scenes.every(validScene)
+      || typeof script.completeVoiceOver !== "string" || typeof script.callToAction !== "string" || typeof script.caption !== "string"
+      || !Array.isArray(script.hashtags) || !script.hashtags.every((tag: unknown) => typeof tag === "string")) {
+    throw new AIProviderError("The configured provider response did not include every required editable video-script field. Regenerate and try again.", { provider, model, endpoint, code: "INVALID_PROVIDER_RESPONSE" });
+  }
+  return { script, provider: provider === "gemini" ? "Google Gemini" : provider === "openrouter" ? "OpenRouter" : provider === "groq" ? "Groq" : "OpenAI", model };
+}
+
+export function buildVideoScriptPrompt(req: VideoScriptRequest): string {
+  const regeneration = req.regenerate
+    ? `\nRegeneration instruction: regenerate only this section: ${req.regenerate.section}${req.regenerate.sceneIndex === undefined ? "" : ` for scene ${req.regenerate.sceneIndex + 1}`}. Use the current script for continuity:\n${JSON.stringify(req.regenerate.currentScript).slice(0, 12000)}\nReturn the complete script JSON, preserving all other fields unchanged where possible.`
+    : "";
+  return `Write an original video script for a Social.ai user. Return only a JSON object with this exact shape: {"videoTitle":"string","hook":"string","scenes":[{"sceneNumber":1,"startSeconds":0,"endSeconds":5,"durationSeconds":5,"visualDirection":"string","cameraDirection":"string","dialogue":"string","onScreenText":"string","transition":"string"}],"completeVoiceOver":"string","callToAction":"string","caption":"string","hashtags":["#tag"]}.\n\nBrief:\nTopic/campaign: ${req.topic}\nPurpose: ${req.purpose}\nPlatform: ${req.platform}\nTarget duration: ${req.durationSeconds} seconds\nAudience: ${req.audience}\nTone: ${req.tone}\nLanguage: ${req.language}\nCTA: ${req.callToAction}\nBrand/product details: ${req.brandDetails || "None provided"}\nKeywords: ${req.keywords?.join(", ") || "None"}\nAdditional instructions: ${req.instructions || "None"}\n\nMake the scene durations add up to approximately ${req.durationSeconds} seconds (within about 10%), keep dialogue realistic for the target runtime, use timestamps in seconds from 0, write platform-appropriate framing, and keep each field editable. The completeVoiceOver must consolidate dialogue in scene order. Provide a platform-appropriate caption and hashtags. Do not add markdown or omit any requested key.${regeneration}`;
 }
 
 export async function generateImage(
@@ -634,110 +1025,34 @@ export async function generateImage(
   }
 
   if (mode === "LIVE") {
-    const provider = (process.env.AI_IMAGE_PROVIDER || "").toLowerCase().trim();
-    const apiKey = process.env.AI_IMAGE_API_KEY?.trim();
+    const { providerKey, adapter } = resolveLiveImageProvider();
 
-    if (!provider || provider === "demo" || !apiKey) {
-      throw new Error(
-        "Live AI image generation requires AI_IMAGE_API_KEY and AI_IMAGE_PROVIDER (e.g. 'openai') configured in environment."
+    if (!providerKey || providerKey === "demo") {
+      throw new ImageProviderError(
+        "Live AI image generation requires AI_IMAGE_PROVIDER (for example 'huggingface', 'colab', or 'openai') configured in your server environment.",
+        {
+          code: "AI_IMAGE_PROVIDER_MISSING",
+          httpStatus: 400,
+          provider: "unconfigured",
+          state: "missing_config",
+          missingEnvVars: ["AI_IMAGE_PROVIDER"],
+        },
       );
     }
 
-    if (provider === "openai") {
-      const model = process.env.AI_IMAGE_MODEL || "dall-e-3";
-      let size: "1024x1024" | "1792x1024" | "1024x1792" = "1024x1024";
-      if (req.aspectRatio === "16:9") {
-        size = "1792x1024";
-      } else if (req.aspectRatio === "9:16" || req.aspectRatio === "4:5") {
-        size = "1024x1792";
-      }
-
-      const promptParts = [req.prompt.trim()];
-      if (req.visualStyle) promptParts.push(`Visual style: ${req.visualStyle}`);
-      if (req.businessName) promptParts.push(`Brand: ${req.businessName}`);
-      if (req.industry) promptParts.push(`Industry: ${req.industry}`);
-      const fullPrompt = promptParts.join(". ");
-
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 60000);
-
-      try {
-        const res = await fetch("https://api.openai.com/v1/images/generations", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            prompt: fullPrompt,
-            n: 1,
-            size,
-            response_format: "b64_json",
-          }),
-          signal: controller.signal,
-        });
-
-        if (!res.ok) {
-          if (res.status === 401 || res.status === 403) {
-            throw new Error("Invalid or unauthorized OpenAI API key. Please check your AI_IMAGE_API_KEY.");
-          }
-          if (res.status === 429) {
-            throw new Error("OpenAI API rate limit or quota exceeded for image generation. Please try again shortly.");
-          }
-          const errorData = await res.json().catch(() => ({}));
-          throw new Error(
-            errorData.error?.message || `OpenAI DALL-E error: ${res.statusText}`
-          );
-        }
-
-        const data = await res.json();
-        const item = data.data?.[0];
-        if (!item) {
-          throw new Error("OpenAI returned an empty image generation response.");
-        }
-
-        let buffer: Buffer | undefined;
-        let mimeType = "image/png";
-        let outputUrl = item.url || "";
-
-        if (item.b64_json) {
-          buffer = Buffer.from(item.b64_json, "base64");
-          mimeType = "image/png";
-          outputUrl = `data:image/png;base64,${item.b64_json}`;
-        } else if (item.url) {
-          try {
-            const dlRes = await fetch(item.url);
-            if (dlRes.ok) {
-              buffer = Buffer.from(await dlRes.arrayBuffer());
-              mimeType = dlRes.headers.get("content-type") || "image/png";
-            }
-          } catch (dlErr) {
-            console.warn("Could not download generated image buffer from URL:", dlErr);
-          }
-        }
-
-        return {
-          url: outputUrl,
-          aspectRatio: req.aspectRatio,
-          prompt: req.prompt,
-          style: req.visualStyle,
-          isDemo: false,
-          provider: `OpenAI ${model.toUpperCase()}`,
-          imageBuffer: buffer,
-          mimeType,
-        };
-      } catch (err: any) {
-        if (err.name === "AbortError") {
-          throw new Error("OpenAI image generation request timed out after 60 seconds. Please try again.");
-        }
-        throw err;
-      } finally {
-        clearTimeout(timeout);
-      }
+    if (!adapter) {
+      throw new ImageProviderError(
+        `Unsupported live AI image provider: '${providerKey}'. Supported providers are 'huggingface', 'colab', and 'openai'.`,
+        {
+          code: "UNSUPPORTED_IMAGE_PROVIDER",
+          httpStatus: 400,
+          provider: providerKey,
+          state: "unsupported",
+        },
+      );
     }
 
-    throw new Error(`Unsupported live AI image provider: '${provider}'. Supported provider is 'openai'.`);
+    return adapter.generate(req);
   }
 
   // Realistic Demo Image Provider using curated high-res photo assets

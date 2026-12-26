@@ -44,18 +44,20 @@ export default function DashboardOverviewPage() {
   const [workspace, setWorkspace] = useState<any>(null);
 
   useEffect(() => {
-    loadDashboardData();
+    const controller = new AbortController();
+    loadDashboardData(controller.signal);
+    return () => controller.abort();
   }, []);
 
-  const loadDashboardData = async () => {
+  const loadDashboardData = async (signal?: AbortSignal) => {
     try {
       setLoading(true);
-      // Fetch posts, accounts, analytics in parallel
-      const [postsRes, accountsRes, analyticsRes, meRes] = await Promise.all([
-        fetch("/api/posts"),
-        fetch("/api/accounts"),
-        fetch("/api/analytics?days=14"),
-        fetch("/api/auth/me"),
+      // Fetch posts (bounded), accounts, analytics, and workspace info in parallel
+      const [postsRes, accountsRes, analyticsRes, wsRes] = await Promise.all([
+        fetch("/api/posts?limit=30", { signal }),
+        fetch("/api/accounts", { signal }),
+        fetch("/api/analytics?days=14", { signal }),
+        fetch("/api/workspaces", { signal }),
       ]);
 
       if (postsRes.ok) {
@@ -64,7 +66,7 @@ export default function DashboardOverviewPage() {
         setStats((prev) => ({
           ...prev,
           totalPosts: all.length,
-          publishedPosts: all.filter((p: any) => p.status === "PUBLISHED").length,
+          publishedPosts: all.filter((p: any) => p.status === "PUBLISHED" && p.mode === "LIVE" && !p.isDemo).length,
           scheduledPosts: all.filter((p: any) => p.status === "SCHEDULED").length,
           draftPosts: all.filter((p: any) => p.status === "DRAFT").length,
           failedPosts: all.filter((p: any) => p.status === "FAILED").length,
@@ -91,12 +93,14 @@ export default function DashboardOverviewPage() {
         setTimelineData(analData.timeline || []);
       }
 
-      if (meRes.ok) {
-        const meData = await meRes.json();
-        setWorkspace(meData.workspace);
+      if (wsRes.ok) {
+        const wsData = await wsRes.json();
+        setWorkspace(wsData.workspace);
       }
-    } catch (e) {
-      console.error("Dashboard overview load error:", e);
+    } catch (e: any) {
+      if (e?.name !== "AbortError") {
+        console.error("Dashboard overview load error:", e);
+      }
     } finally {
       setLoading(false);
     }

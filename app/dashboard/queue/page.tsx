@@ -21,6 +21,7 @@ export default function QueuePage() {
   const [loading, setLoading] = useState(true);
   const [runningWorker, setRunningWorker] = useState(false);
   const [workerResult, setWorkerResult] = useState<any>(null);
+  const [workerError, setWorkerError] = useState<string | null>(null);
 
   useEffect(() => {
     fetchQueue();
@@ -61,15 +62,19 @@ export default function QueuePage() {
   const handleRunWorkerNow = async () => {
     setRunningWorker(true);
     setWorkerResult(null);
+    setWorkerError(null);
     try {
       const res = await fetch("/api/cron/publisher", { method: "POST" });
       if (res.ok) {
         const data = await res.json();
         setWorkerResult(data);
         fetchQueue();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setWorkerError(data.error || "The publishing worker could not be started.");
       }
     } catch (e) {
-      console.error(e);
+      setWorkerError(e instanceof Error ? e.message : "The publishing worker could not be reached.");
     } finally {
       setRunningWorker(false);
     }
@@ -116,6 +121,11 @@ export default function QueuePage() {
           </button>
         </div>
       )}
+      {workerError && (
+        <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-600 dark:text-rose-400">
+          {workerError}
+        </div>
+      )}
 
       {/* Queue Status & Configuration Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -130,12 +140,12 @@ export default function QueuePage() {
             />
           </div>
           <div className="text-2xl font-extrabold text-foreground">
-            {queueData?.queuePaused ? "Paused" : "Active & Polling"}
+            {queueData?.queuePaused ? "Paused" : "Ready"}
           </div>
           <p className="text-xs text-muted-foreground">
             {queueData?.queuePaused
               ? "Publishing is suspended. Scheduled posts will not be dispatched until resumed."
-              : "Autonomous dispatcher running every 10s via server worker."}
+              : "The authenticated worker or scheduler will dispatch due jobs. You can also run this workspace's due jobs now."}
           </p>
           <button
             onClick={handleTogglePause}
@@ -154,7 +164,7 @@ export default function QueuePage() {
         <div className="p-5 rounded-2xl border border-border bg-card space-y-3">
           <div className="text-xs font-bold text-muted-foreground uppercase tracking-wider flex items-center justify-between">
             <span>Configured Posting Slots</span>
-            <span className="text-[10px] text-muted-foreground">IST Timezone</span>
+            <span className="text-[10px] text-muted-foreground">{queueData?.timezone || "UTC"} Timezone</span>
           </div>
           <div className="flex flex-wrap gap-1.5 pt-1">
             {queueData?.preferredTimeSlots?.map((slot: string) => (
@@ -188,6 +198,7 @@ export default function QueuePage() {
                   weekday: "short",
                   month: "short",
                   day: "numeric",
+                  timeZone: queueData.timezone || "UTC",
                 })
               : "Calculating..."}
           </div>
@@ -196,6 +207,7 @@ export default function QueuePage() {
               ? new Date(queueData.nextAvailableSlot).toLocaleTimeString([], {
                   hour: "2-digit",
                   minute: "2-digit",
+                  timeZone: queueData.timezone || "UTC",
                 })
               : ""}
           </div>

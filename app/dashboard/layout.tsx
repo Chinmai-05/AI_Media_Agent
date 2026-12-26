@@ -31,6 +31,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   Image as ImageIcon,
+  FileVideo,
 } from "lucide-react";
 
 interface WorkspaceInfo {
@@ -79,13 +80,14 @@ export default function DashboardLayout({
   const [modeUpdating, setModeUpdating] = useState(false);
 
   useEffect(() => {
-    fetchSession();
-    fetchNotifications();
+    const controller = new AbortController();
+    Promise.all([fetchSession(controller.signal), fetchNotifications(controller.signal)]);
+    return () => controller.abort();
   }, []);
 
-  const fetchSession = async () => {
+  const fetchSession = async (signal?: AbortSignal) => {
     try {
-      const res = await fetch("/api/auth/me");
+      const res = await fetch("/api/auth/me", { signal });
       if (res.ok) {
         const data = await res.json();
         if (data.authenticated) {
@@ -97,14 +99,16 @@ export default function DashboardLayout({
       } else {
         router.push("/login");
       }
-    } catch {
-      router.push("/login");
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        router.push("/login");
+      }
     }
   };
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = async (signal?: AbortSignal) => {
     try {
-      const res = await fetch("/api/notifications");
+      const res = await fetch("/api/notifications", { signal });
       if (res.ok) {
         const data = await res.json();
         setNotifications(data.notifications || []);
@@ -155,6 +159,7 @@ export default function DashboardLayout({
   const navItems = [
     { label: "Overview", href: "/dashboard", icon: LayoutDashboard },
     { label: "AI Content Studio", href: "/dashboard/ai-studio", icon: Wand2 },
+    { label: "Video Script Generator", href: "/dashboard/ai-studio/video-script", icon: FileVideo },
     { label: "AI Image Canvas", href: "/dashboard/ai-studio/images", icon: ImageIcon },
     { label: "Content Calendar", href: "/dashboard/calendar", icon: Calendar },
     { label: "Posts & Drafts", href: "/dashboard/posts", icon: Layers },

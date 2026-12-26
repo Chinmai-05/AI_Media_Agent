@@ -1,23 +1,24 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
-import { getCurrentWorkspace } from "@/lib/auth/session";
+import { getCurrentWorkspaceLite } from "@/lib/auth/session";
 
 export async function GET() {
   try {
-    const workspace = await getCurrentWorkspace();
+    const workspace = await getCurrentWorkspaceLite();
     if (!workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const notifications = await prisma.notification.findMany({
-      where: { workspaceId: workspace.id },
-      orderBy: { createdAt: "desc" },
-      take: 20,
-    });
-
-    const unreadCount = await prisma.notification.count({
-      where: { workspaceId: workspace.id, read: false },
-    });
+    const [notifications, unreadCount] = await Promise.all([
+      prisma.notification.findMany({
+        where: { workspaceId: workspace.id },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+      }),
+      prisma.notification.count({
+        where: { workspaceId: workspace.id, read: false },
+      }),
+    ]);
 
     return NextResponse.json({ notifications, unreadCount });
   } catch (err: any) {
@@ -30,7 +31,7 @@ export async function GET() {
 
 export async function PATCH(request: Request) {
   try {
-    const workspace = await getCurrentWorkspace();
+    const workspace = await getCurrentWorkspaceLite();
     if (!workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

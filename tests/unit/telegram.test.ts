@@ -182,6 +182,33 @@ describe("Telegram Channel Publishing & Validation", () => {
       expect(res.platform).toBe("TELEGRAM");
     });
 
+    it("marks Telegram authentication errors permanent and network failures as outcome-unknown", async () => {
+      const authFetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 401,
+        json: async () => ({ ok: false, error_code: 401, description: "Unauthorized" }),
+      });
+      global.fetch = authFetch;
+      const authResult = await publishToTelegram({
+        caption: "Test post",
+        botToken: "987654:TEST_BOT_TOKEN",
+        channelId: "@socialai_updates",
+      });
+      expect(authResult.success).toBe(false);
+      expect(authResult.details).toMatchObject({ retryable: false, outcomeUnknown: false });
+      expect(authFetch).toHaveBeenCalledTimes(1);
+
+      const networkFetch = vi.fn().mockRejectedValue(new TypeError("connection lost"));
+      global.fetch = networkFetch;
+      const networkResult = await publishToTelegram({
+        caption: "Test post",
+        botToken: "987654:TEST_BOT_TOKEN",
+        channelId: "@socialai_updates",
+      });
+      expect(networkResult.details).toMatchObject({ retryable: false, outcomeUnknown: true });
+      expect(networkFetch).toHaveBeenCalledTimes(1);
+    });
+
     it("should publish photo post using sendPhoto with multipart form-data", async () => {
       const base64Pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
       const mediaDataUri = `data:image/png;base64,${base64Pixel}`;

@@ -25,6 +25,7 @@ export default function PostDetailPage({
   const [post, setPost] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   useEffect(() => {
     fetchPost();
@@ -47,13 +48,16 @@ export default function PostDetailPage({
 
   const handlePublishNow = async () => {
     setActionLoading(true);
+    setActionMessage(null);
     try {
       const res = await fetch(`/api/posts/${params.id}/publish`, {
         method: "POST",
       });
-      if (res.ok) {
-        fetchPost();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && data.error) {
+        setActionMessage(data.error);
       }
+      fetchPost();
     } catch (e) {
       console.error(e);
     } finally {
@@ -63,13 +67,37 @@ export default function PostDetailPage({
 
   const handleRetry = async () => {
     setActionLoading(true);
+    setActionMessage(null);
     try {
       const res = await fetch(`/api/posts/${params.id}/retry`, {
         method: "POST",
       });
-      if (res.ok) {
-        fetchPost();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && data.error) {
+        setActionMessage(data.error);
       }
+      fetchPost();
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleReconcile = async () => {
+    setActionLoading(true);
+    setActionMessage(null);
+    try {
+      const res = await fetch(`/api/posts/${params.id}/reconcile`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionMessage(data.error || "Reconciliation check failed.");
+      } else {
+        setActionMessage(`Reconciliation complete. Post status: ${data.postStatus}.`);
+      }
+      fetchPost();
     } catch (e) {
       console.error(e);
     } finally {
@@ -122,15 +150,26 @@ export default function PostDetailPage({
         </Link>
 
         <div className="flex items-center gap-2">
-          {post.status === "FAILED" && (
+          {post.variants?.some((v: any) => v.status === "UNKNOWN") && (
             <button
-              onClick={handleRetry}
+              onClick={handleReconcile}
               disabled={actionLoading}
-              className="px-3.5 py-1.5 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-500/20 flex items-center gap-1.5"
+              className="px-3.5 py-1.5 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 text-xs font-semibold hover:bg-amber-500/20 flex items-center gap-1.5"
             >
-              <RefreshCw className="w-3.5 h-3.5" /> Retry
+              <RefreshCw className="w-3.5 h-3.5" /> Reconcile with Meta
             </button>
           )}
+
+          {(post.status === "FAILED" || post.status === "PARTIALLY_PUBLISHED") &&
+            post.variants?.some((v: any) => v.status === "FAILED") && (
+              <button
+                onClick={handleRetry}
+                disabled={actionLoading}
+                className="px-3.5 py-1.5 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-500/20 flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Retry Failed
+              </button>
+            )}
 
           {(post.status === "DRAFT" || post.status === "SCHEDULED") && (
             <button
@@ -152,6 +191,12 @@ export default function PostDetailPage({
         </div>
       </div>
 
+      {actionMessage && (
+        <div className="p-3 rounded-xl border border-primary/20 bg-primary/5 text-xs text-foreground">
+          {actionMessage}
+        </div>
+      )}
+
       <div className="p-6 rounded-2xl border border-border bg-card space-y-5 text-xs">
         <div className="flex items-center justify-between border-b border-border pb-3">
           <div className="space-y-0.5">
@@ -162,7 +207,7 @@ export default function PostDetailPage({
           </div>
 
           <span className="px-3 py-1 rounded-full font-bold uppercase text-[10px] bg-primary/10 text-primary">
-            {post.status}
+            {post.status === "PUBLISHED" && (post.isDemo || post.mode === "DEMO") ? "PUBLISHED (SIMULATED)" : post.status}
           </span>
         </div>
 
@@ -173,16 +218,33 @@ export default function PostDetailPage({
 
           {post.media?.length > 0 && (
             <div className="flex flex-wrap gap-3">
-              {post.media.map((m: any, i: number) => (
-                <div key={i} className="w-32 h-32 rounded-xl overflow-hidden border border-border">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={m.mediaAsset?.storageUrl}
-                    alt="Media"
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-              ))}
+              {post.media.map((m: any, i: number) => {
+                const url = m.mediaAsset?.storageUrl;
+                const isVideo =
+                  m.mediaAsset?.mimeType?.startsWith("video/") ||
+                  /\.(mp4|mov|m4v|avi|mkv|webm)(\?|$)/i.test(url || "");
+                return (
+                  <div key={i} className="w-32 h-32 rounded-xl overflow-hidden border border-border relative bg-muted">
+                    {isVideo ? (
+                      <video src={url} controls preload="metadata" className="w-full h-full object-cover" />
+                    ) : (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={url}
+                        alt={m.mediaAsset?.originalName || "Media"}
+                        loading="lazy"
+                        decoding="async"
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                    {m.mediaAsset?.storageProvider === "SUPABASE" && (
+                      <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-emerald-600/90 text-white text-[9px] font-semibold">
+                        Supabase
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -206,15 +268,27 @@ export default function PostDetailPage({
                         ? "bg-emerald-500/10 text-emerald-500"
                         : v.status === "FAILED"
                         ? "bg-rose-500/10 text-rose-500"
+                        : v.status === "UNKNOWN"
+                        ? "bg-amber-500/10 text-amber-500"
                         : "bg-muted text-muted-foreground"
                     }`}
                   >
-                    {v.status}
+                    {v.status === "PUBLISHED" && v.isDemo ? "SIMULATED" : v.status}
                   </span>
                 </div>
+                {v.socialAccount && (
+                  <div className="text-[11px] text-muted-foreground">
+                    Account: <strong>{v.socialAccount.accountName}</strong> (@{v.socialAccount.accountHandle})
+                  </div>
+                )}
                 {v.externalPostId && (
-                  <div className="text-[10px] font-mono text-muted-foreground">
-                    External ID: {v.externalPostId}
+                  <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
+                    Platform ID: {v.externalPostId}
+                  </div>
+                )}
+                {v.publishedAt && (
+                  <div className="text-[10px] text-muted-foreground">
+                    Published: {new Date(v.publishedAt).toLocaleString()}
                   </div>
                 )}
                 {v.errorMessage && (
@@ -235,24 +309,36 @@ export default function PostDetailPage({
               {post.attempts.map((att: any) => (
                 <div
                   key={att.id}
-                  className="p-3 rounded-lg border border-border bg-muted/20 flex items-center justify-between text-[11px]"
+                  className="p-3 rounded-lg border border-border bg-muted/20 space-y-1 text-[11px]"
                 >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        att.status === "SUCCESS" || att.status === "SIMULATED"
-                          ? "bg-emerald-500"
-                          : "bg-rose-500"
-                      }`}
-                    />
-                    <span className="font-bold text-foreground">{att.platform}</span>
-                    <span className="text-muted-foreground">
-                      Status: {att.status} {att.isSimulated && "(Simulated)"}
-                    </span>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          att.status === "SUCCESS" || att.status === "SIMULATED"
+                            ? "bg-emerald-500"
+                            : att.status === "UNKNOWN"
+                            ? "bg-amber-500"
+                            : "bg-rose-500"
+                        }`}
+                      />
+                      <span className="font-bold text-foreground">{att.platform}</span>
+                      <span className="text-muted-foreground">
+                        Status: {att.status} {att.isSimulated && "(Simulated)"}
+                      </span>
+                      {att.externalId && (
+                        <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                          ID: {att.externalId}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-muted-foreground">
+                      Latency: {att.latencyMs}ms • {new Date(att.createdAt).toLocaleString()}
+                    </div>
                   </div>
-                  <div className="text-muted-foreground">
-                    Latency: {att.latencyMs}ms • {new Date(att.createdAt).toLocaleTimeString()}
-                  </div>
+                  {att.errorMessage && (
+                    <div className="text-rose-500 pl-4">{att.errorMessage}</div>
+                  )}
                 </div>
               ))}
             </div>

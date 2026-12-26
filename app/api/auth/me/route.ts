@@ -2,12 +2,13 @@ import { NextResponse } from "next/server";
 import { getCurrentUser, getCurrentWorkspace } from "@/lib/auth/session";
 
 export async function GET() {
-  const user = await getCurrentUser();
+  const [user, workspace] = await Promise.all([
+    getCurrentUser(),
+    getCurrentWorkspace(),
+  ]);
   if (!user) {
     return NextResponse.json({ authenticated: false }, { status: 401 });
   }
-
-  const workspace = await getCurrentWorkspace();
 
   return NextResponse.json({
     authenticated: true,

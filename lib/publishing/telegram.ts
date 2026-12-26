@@ -1,9 +1,18 @@
+import {
+  prepareTelegramMediaForPublishing,
+  TelegramMediaError,
+  type PreparedTelegramDelivery,
+} from "./telegram-media";
+
 export interface TelegramPublishOptions {
   caption?: string;
   mediaUrls?: string[];
   botToken?: string;
   channelId?: string;
   startTime?: number;
+  userId?: string;
+  postId?: string;
+  fetchImpl?: typeof fetch;
 }
 
 export interface TelegramPublishResult {
@@ -76,146 +85,39 @@ export function formatTelegramError(
 }
 
 /**
- * Resolves a local or remote media URL into an in-memory Blob for Telegram multipart upload.
- * Solves the issue where Telegram cannot fetch images from localhost or 127.0.0.1.
+ * Resolves and prepares a local, data URI, or remote media URL into an in-memory Blob
+ * (converting WebP/unsupported formats or >10 MB images into JPEG < 10 MB via sharp).
  */
 export async function resolveImageForTelegram(
-  urlOrPath?: string
+  urlOrPath?: string,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<TelegramImageAttachment | null> {
-  if (!urlOrPath || typeof urlOrPath !== "string") {
+  if (!urlOrPath || typeof urlOrPath !== "string" || !urlOrPath.trim()) {
     return null;
   }
-
-  const trimmed = urlOrPath.trim();
-  if (!trimmed) return null;
-
-  // 1. Data URI (e.g. data:image/png;base64,...)
-  if (trimmed.startsWith("data:")) {
-    const match = trimmed.match(/^data:([^;]+);base64,(.+)$/);
-    if (match) {
-      const mimeType = match[1];
-      const buffer = Buffer.from(match[2], "base64");
-      const ext = mimeType.split("/")[1] || "png";
-      const filename = `telegram-upload-${Date.now()}.${ext}`;
+  try {
+    const prepared = await prepareTelegramMediaForPublishing(
+      { rawUrlOrPath: urlOrPath },
+      { fetchImpl, uploadFileImpl: undefined },
+    );
+    if (prepared.mode === "blob") {
       return {
-        blob: new Blob([buffer], { type: mimeType }),
-        filename,
-        mimeType,
+        blob: prepared.blob,
+        filename: prepared.filename,
+        mimeType: prepared.mimeType,
       };
     }
+    const res = await fetchImpl(prepared.publicUrl, { method: "GET" });
+    if (!res.ok) return null;
+    const buffer = Buffer.from(await res.arrayBuffer());
+    return {
+      blob: new Blob([buffer], { type: prepared.mimeType }),
+      filename: prepared.filename,
+      mimeType: prepared.mimeType,
+    };
+  } catch {
+    return null;
   }
-
-  // 2. Local uploads directory (e.g. /uploads/123.jpg or uploads/123.jpg)
-  const isLocalUpload =
-    trimmed.startsWith("/uploads/") ||
-    trimmed.startsWith("uploads/") ||
-    (!trimmed.startsWith("http://") && !trimmed.startsWith("https://") && trimmed.includes("/uploads/"));
-
-  if (isLocalUpload && typeof window === "undefined") {
-    try {
-      const fs = await import("fs/promises");
-      const path = await import("path");
-      const cleanPath = trimmed.replace(/^\//, "");
-      const fullPath = path.join(process.cwd(), "public", cleanPath);
-      const buffer = await fs.readFile(fullPath);
-      const ext = path.extname(fullPath).toLowerCase();
-      const mimeType =
-        ext === ".jpg" || ext === ".jpeg"
-          ? "image/jpeg"
-          : ext === ".webp"
-          ? "image/webp"
-          : ext === ".gif"
-          ? "image/gif"
-          : "image/png";
-
-      return {
-        blob: new Blob([buffer], { type: mimeType }),
-        filename: path.basename(fullPath),
-        mimeType,
-      };
-    } catch {
-      // If direct read fails, fall through to fetch attempts
-    }
-  }
-
-  // 3. Localhost or 127.0.0.1 URL (e.g. http://localhost:3000/uploads/... or http://127.0.0.1:7861/...)
-  const isLocalHostUrl =
-    trimmed.includes("localhost") ||
-    trimmed.includes("127.0.0.1") ||
-    trimmed.startsWith("http://[::1]");
-
-  if (isLocalHostUrl) {
-    // If it points to /uploads/, check disk first on server
-    const uploadsMatch = trimmed.match(/\/uploads\/[^?#]+/);
-    if (uploadsMatch && typeof window === "undefined") {
-      try {
-        const fs = await import("fs/promises");
-        const path = await import("path");
-        const localRel = uploadsMatch[0].replace(/^\//, "");
-        const localFull = path.join(process.cwd(), "public", localRel);
-        const buffer = await fs.readFile(localFull);
-        const ext = path.extname(localFull).toLowerCase();
-        const mimeType =
-          ext === ".jpg" || ext === ".jpeg"
-            ? "image/jpeg"
-            : ext === ".webp"
-            ? "image/webp"
-            : ext === ".gif"
-            ? "image/gif"
-            : "image/png";
-
-        return {
-          blob: new Blob([buffer], { type: mimeType }),
-          filename: path.basename(localFull),
-          mimeType,
-        };
-      } catch {
-        // Fall back to server fetch
-      }
-    }
-
-    // Fetch from local HTTP endpoint on the server (which CAN reach localhost)
-    try {
-      const res = await fetch(trimmed);
-      if (res.ok) {
-        const arrayBuf = await res.arrayBuffer();
-        const mimeType = res.headers.get("content-type") || "image/jpeg";
-        const ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg";
-        return {
-          blob: new Blob([arrayBuf], { type: mimeType }),
-          filename: `telegram-local-${Date.now()}.${ext}`,
-          mimeType,
-        };
-      }
-    } catch {
-      // Fall through to null
-    }
-  }
-
-  // 4. Remote HTTPS URL (e.g. Unsplash, S3, or CDN)
-  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 15000);
-      const res = await fetch(trimmed, { signal: controller.signal });
-      clearTimeout(timeout);
-
-      if (res.ok) {
-        const arrayBuf = await res.arrayBuffer();
-        const mimeType = res.headers.get("content-type") || "image/jpeg";
-        const ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg";
-        return {
-          blob: new Blob([arrayBuf], { type: mimeType }),
-          filename: `telegram-image-${Date.now()}.${ext}`,
-          mimeType,
-        };
-      }
-    } catch {
-      // If fetching fails, return null
-    }
-  }
-
-  return null;
 }
 
 /**
@@ -279,34 +181,75 @@ export async function publishToTelegram(
   const channelId = normalizeChannelId(rawChannel);
   const caption = (opts.caption || "").trim();
   const firstMediaUrl = opts.mediaUrls && opts.mediaUrls.length > 0 ? opts.mediaUrls[0] : undefined;
+  let requestDispatched = false;
+
+  if (firstMediaUrl && opts.mediaUrls && opts.mediaUrls.length > 1) {
+    return { success: false, errorMessage: "Telegram publishing currently supports one image per post.", latencyMs: Date.now() - startTime, isSimulated: false, platform: "TELEGRAM" };
+  }
+  if (caption.length > (firstMediaUrl ? 1024 : 4096)) {
+    return { success: false, errorMessage: firstMediaUrl ? "Telegram photo captions cannot exceed 1,024 characters." : "Telegram messages cannot exceed 4,096 characters.", latencyMs: Date.now() - startTime, isSimulated: false, platform: "TELEGRAM" };
+  }
+
+  const fetchFn = opts.fetchImpl || fetch;
 
   try {
-    // Attempt to resolve attached image
-    const imageAttachment = firstMediaUrl
-      ? await resolveImageForTelegram(firstMediaUrl)
-      : null;
+    let preparedDelivery: PreparedTelegramDelivery | null = null;
+    if (firstMediaUrl) {
+      try {
+        preparedDelivery = await prepareTelegramMediaForPublishing(
+          {
+            rawUrlOrPath: firstMediaUrl,
+            userId: opts.userId,
+            postId: opts.postId,
+          },
+          { fetchImpl: fetchFn },
+        );
+      } catch (mediaErr: any) {
+        return {
+          success: false,
+          errorMessage:
+            mediaErr?.message ||
+            "Telegram could not prepare the attached image for publishing.",
+          latencyMs: Date.now() - startTime,
+          isSimulated: false,
+          platform: "TELEGRAM",
+          details: {
+            retryable: Boolean(mediaErr instanceof TelegramMediaError && mediaErr.retryable),
+            code: mediaErr instanceof TelegramMediaError ? mediaErr.code : "TELEGRAM_MEDIA_ERROR",
+          },
+        };
+      }
+    }
 
     let res: Response;
 
-    if (imageAttachment) {
+    if (preparedDelivery) {
       // ----------------------------------------------------------------------
-      // Method: sendPhoto (Multipart form-data)
+      // Method: sendPhoto (Public Supabase URL when hosted, else Multipart FormData)
       // ----------------------------------------------------------------------
-      const formData = new FormData();
-      formData.append("chat_id", channelId);
-      formData.append("photo", imageAttachment.blob, imageAttachment.filename);
-
-      if (caption) {
-        // Telegram photo caption maximum is 1024 characters
-        const safeCaption =
-          caption.length > 1024 ? caption.slice(0, 1021) + "..." : caption;
-        formData.append("caption", safeCaption);
+      requestDispatched = true;
+      if (preparedDelivery.mode === "public_url") {
+        res = await fetchFn(`https://api.telegram.org/bot${token}/sendPhoto`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: channelId,
+            photo: preparedDelivery.publicUrl,
+            ...(caption ? { caption } : {}),
+          }),
+        });
+      } else {
+        const formData = new FormData();
+        formData.append("chat_id", channelId);
+        formData.append("photo", preparedDelivery.blob, preparedDelivery.filename);
+        if (caption) {
+          formData.append("caption", caption);
+        }
+        res = await fetchFn(`https://api.telegram.org/bot${token}/sendPhoto`, {
+          method: "POST",
+          body: formData,
+        });
       }
-
-      res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
-        method: "POST",
-        body: formData,
-      });
     } else {
       // ----------------------------------------------------------------------
       // Method: sendMessage (JSON payload)
@@ -322,15 +265,13 @@ export async function publishToTelegram(
       }
 
       // Telegram text message maximum is 4096 characters
-      const safeText =
-        caption.length > 4096 ? caption.slice(0, 4093) + "..." : caption;
-
-      res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      requestDispatched = true;
+      res = await fetchFn(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           chat_id: channelId,
-          text: safeText,
+          text: caption,
         }),
       });
     }
@@ -353,6 +294,8 @@ export async function publishToTelegram(
           errorCode,
           description,
           channelId,
+          outcomeUnknown: res.status >= 500,
+          retryable: res.status === 429,
         },
       };
     }
@@ -370,7 +313,17 @@ export async function publishToTelegram(
         chat: data.result?.chat,
         date: data.result?.date,
         channelId,
-        deliveredMediaCount: imageAttachment ? 1 : 0,
+        deliveredMediaCount: preparedDelivery ? 1 : 0,
+        ...(preparedDelivery
+          ? {
+              deliveryMethod: preparedDelivery.mode,
+              mimeType: preparedDelivery.mimeType,
+              convertedToJpeg: preparedDelivery.converted,
+              ...(preparedDelivery.mode === "public_url"
+                ? { deliveredMediaUrl: preparedDelivery.publicUrl }
+                : {}),
+            }
+          : {}),
       },
     };
   } catch (err: any) {
@@ -380,6 +333,9 @@ export async function publishToTelegram(
       latencyMs: Date.now() - startTime,
       isSimulated: false,
       platform: "TELEGRAM",
+      details: requestDispatched
+        ? { outcomeUnknown: true, retryable: false }
+        : undefined,
     };
   }
 }

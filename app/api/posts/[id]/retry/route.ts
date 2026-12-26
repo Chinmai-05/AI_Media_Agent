@@ -1,15 +1,16 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
-import { getCurrentWorkspace } from "@/lib/auth/session";
-import { publishToPlatform } from "@/lib/publishing";
+import { getCurrentUser, getCurrentWorkspace } from "@/lib/auth/session";
+import { executePostVariants } from "@/lib/publishing/orchestrator";
 
 export async function POST(
-  request: Request,
-  { params }: { params: { id: string } }
+  _request: Request,
+  { params }: { params: { id: string } },
 ) {
   try {
+    const user = await getCurrentUser();
     const workspace = await getCurrentWorkspace();
-    if (!workspace) {
+    if (!user || !workspace) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
@@ -26,76 +27,51 @@ export async function POST(
       return NextResponse.json({ error: "Post not found" }, { status: 404 });
     }
 
-    const mediaUrls = post.media.map((m) => m.mediaAsset.storageUrl);
-    const failedVariants = post.variants.filter((v) => v.status === "FAILED" || post.status === "FAILED");
-
-    let allSucceeded = true;
-    for (const variant of failedVariants) {
-      const account = post.workspace.socialAccounts.find(
-        (a) => a.platform.toUpperCase() === variant.platform.toUpperCase()
-      ) || {
-        id: "demo-account",
-        accountHandle: `${workspace.slug}_${variant.platform.toLowerCase()}`,
-        isDemo: true,
-        status: "CONNECTED",
-        credential: null,
-      };
-
-      const result = await publishToPlatform({
-        platform: variant.platform,
-        caption: variant.caption,
-        hashtags: variant.hashtags || undefined,
-        mediaUrls,
-        account,
-      });
-
-      await prisma.publishingAttempt.create({
-        data: {
-          postId: post.id,
-          platform: variant.platform,
-          status: result.success
-            ? result.isSimulated
-              ? "SIMULATED"
-              : "SUCCESS"
-            : "FAILED",
-          requestPayload: JSON.stringify({ caption: variant.caption }),
-          responsePayload: JSON.stringify(result.details || {}),
-          externalId: result.externalId || null,
-          errorMessage: result.errorMessage || null,
-          latencyMs: result.latencyMs,
-          isSimulated: result.isSimulated,
+    const uncertainVariant = post.variants.find(
+      (variant) => variant.status === "UNKNOWN" || variant.status === "PUBLISHING",
+    );
+    if (uncertainVariant) {
+      return NextResponse.json(
+        {
+          error: `The ${uncertainVariant.platform} publishing outcome is in progress or unknown. Reconcile or verify it on ${uncertainVariant.platform} before retrying.`,
         },
-      });
-
-      if (result.success) {
-        await prisma.postVariant.update({
-          where: { id: variant.id },
-          data: {
-            status: "PUBLISHED",
-            publishedAt: new Date(),
-            externalPostId: result.externalId,
-            errorMessage: null,
-          },
-        });
-      } else {
-        allSucceeded = false;
-      }
+        { status: 409 },
+      );
     }
 
-    const finalStatus = allSucceeded ? "PUBLISHED" : "FAILED";
-    await prisma.post.update({
-      where: { id: post.id },
-      data: {
-        status: finalStatus,
-        publishedAt: allSucceeded ? new Date() : undefined,
-      },
+    const failedVariants = post.variants.filter((v) => v.status === "FAILED");
+    if (failedVariants.length === 0) {
+      return NextResponse.json(
+        { error: "There are no failed variants eligible for retry." },
+        { status: 409 },
+      );
+    }
+
+    const mode = (post.mode === "LIVE" ? "LIVE" : "DEMO") as "DEMO" | "LIVE";
+    const execution = await executePostVariants({
+      post,
+      mode,
+      isPublishNow: true,
+      userId: user.id,
+      variantStatusesToProcess: ["FAILED"],
     });
 
-    return NextResponse.json({ success: allSucceeded, status: finalStatus });
+    if (execution.allSucceeded) {
+      await prisma.scheduledJob.updateMany({
+        where: { postId: post.id, status: { in: ["QUEUED", "RETRYING", "FAILED"] } },
+        data: { status: "COMPLETED", lockedAt: null, lastError: null },
+      });
+    }
+
+    return NextResponse.json({
+      success: execution.allSucceeded,
+      status: execution.finalPostStatus,
+      results: execution.variantResults,
+    });
   } catch (err: any) {
     return NextResponse.json(
       { error: err.message || "Retry failed" },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

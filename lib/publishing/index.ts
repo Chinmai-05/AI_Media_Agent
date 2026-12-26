@@ -1,10 +1,5 @@
-export interface PlatformValidationResult {
-  isValid: boolean;
-  errors: string[];
-  warnings: string[];
-  characterCount: number;
-  maxCharacters: number;
-}
+export type { PlatformValidationResult } from "./limits";
+export { PLATFORM_LIMITS, validatePostForPlatform } from "./limits";
 
 export interface PublishResult {
   success: boolean;
@@ -16,6 +11,11 @@ export interface PublishResult {
   details?: Record<string, any>;
 }
 
+import { resolveAccessToken } from "./credentials";
+import { isVideoMediaUrl } from "./media";
+import { validatePostForPlatform } from "./limits";
+import type { InstagramAuthProvider } from "./instagram";
+
 export { validatePublishRequest } from "./validation";
 export type {
   PublishValidationAccount,
@@ -25,124 +25,42 @@ export type {
   PublishValidationResult,
 } from "./validation";
 
-export const PLATFORM_LIMITS = {
-  INSTAGRAM: {
-    maxCharacters: 2200,
-    mediaRequired: true,
-    supportedMediaTypes: ["image/jpeg", "image/png", "video/mp4"],
-    label: "Instagram",
-    color: "#E1306C",
-  },
-  FACEBOOK: {
-    maxCharacters: 63206,
-    mediaRequired: false,
-    supportedMediaTypes: ["image/jpeg", "image/png", "video/mp4"],
-    label: "Facebook",
-    color: "#1877F2",
-  },
-  LINKEDIN: {
-    maxCharacters: 3000,
-    mediaRequired: false,
-    supportedMediaTypes: ["image/jpeg", "image/png", "video/mp4", "application/pdf"],
-    label: "LinkedIn",
-    color: "#0A66C2",
-  },
-  X: {
-    maxCharacters: 280,
-    mediaRequired: false,
-    supportedMediaTypes: ["image/jpeg", "image/png", "video/mp4"],
-    label: "X (Twitter)",
-    color: "#000000",
-  },
-  PINTEREST: {
-    maxCharacters: 500,
-    mediaRequired: true,
-    supportedMediaTypes: ["image/jpeg", "image/png"],
-    label: "Pinterest",
-    color: "#E60023",
-  },
-  YOUTUBE: {
-    maxCharacters: 5000,
-    mediaRequired: true,
-    supportedMediaTypes: ["video/mp4", "video/quicktime"],
-    label: "YouTube",
-    color: "#FF0000",
-  },
-  TELEGRAM: {
-    maxCharacters: 4096,
-    mediaRequired: false,
-    supportedMediaTypes: ["image/jpeg", "image/png", "image/webp", "image/gif"],
-    label: "Telegram",
-    color: "#229ED9",
-  },
-} as const;
-
-export function validatePostForPlatform(
-  platform: string,
-  caption: string,
-  mediaUrls: string[] = []
-): PlatformValidationResult {
-  const normPlatform = platform.toUpperCase() as keyof typeof PLATFORM_LIMITS;
-  const config = PLATFORM_LIMITS[normPlatform] || {
-    maxCharacters: 2000,
-    mediaRequired: false,
-  };
-
-  const errors: string[] = [];
-  const warnings: string[] = [];
-  const charCount = caption ? caption.length : 0;
-
-  if (charCount > config.maxCharacters) {
-    errors.push(
-      `Caption exceeds ${normPlatform} maximum limit of ${config.maxCharacters} characters (currently ${charCount}).`
-    );
-  }
-
-  if (config.mediaRequired && mediaUrls.length === 0) {
-    errors.push(`${normPlatform} requires at least one image or video attachment.`);
-  }
-
-  if (normPlatform === "X" && charCount > 240 && charCount <= 280) {
-    warnings.push("Approaching the 280-character limit on X.");
-  }
-
-  if (normPlatform === "INSTAGRAM" && mediaUrls.length > 10) {
-    errors.push("Instagram carousels support a maximum of 10 media items.");
-  }
-
-  if (normPlatform === "TELEGRAM" && mediaUrls.length > 0 && charCount > 1024) {
-    errors.push(
-      `Telegram photo caption exceeds maximum limit of 1024 characters (currently ${charCount}).`
-    );
-  }
-
-  return {
-    isValid: errors.length === 0,
-    errors,
-    warnings,
-    characterCount: charCount,
-    maxCharacters: config.maxCharacters,
-  };
-}
-
 export async function publishToPlatform(options: {
   platform: string;
+  title?: string;
   caption: string;
   hashtags?: string;
   mediaUrls?: string[];
   mode?: "DEMO" | "LIVE";
+  userId?: string;
+  postId?: string;
+  fetchImpl?: typeof fetch;
   account: {
     id: string;
+    externalId?: string | null;
     accountHandle: string;
+    authProvider?: string | null;
     isDemo: boolean;
     status: string;
     credential?: {
       accessToken: string;
+      encrypted?: boolean;
+      authProvider?: string | null;
     } | null;
   };
 }): Promise<PublishResult> {
   const startTime = Date.now();
-  const { platform, caption, mediaUrls = [], account, mode = "DEMO" } = options;
+  const { platform, title, caption, mediaUrls = [], mode = "DEMO", fetchImpl = fetch } = options;
+  // Decrypt stored credentials before use — tokens are stored encrypted at rest
+  const account = {
+    ...options.account,
+    credential: options.account.credential
+      ? {
+        ...options.account.credential,
+        accessToken: resolveAccessToken(options.account.credential) || options.account.credential.accessToken,
+      }
+      : options.account.credential,
+  };
 
   // Validation step
   const validation = validatePostForPlatform(platform, caption, mediaUrls);
@@ -160,72 +78,195 @@ export async function publishToPlatform(options: {
   if (account.status !== "CONNECTED" && !account.isDemo) {
     return {
       success: false,
-      errorMessage: `Social account @${account.accountHandle} (${platform}) is disconnected or token expired. Please reconnect in Social Accounts.`,
+      errorMessage:
+        account.status === "EXPIRED"
+          ? `Social account @${account.accountHandle} (${platform}) token has expired. Please reconnect in Social Accounts.`
+          : `Social account @${account.accountHandle} (${platform}) is disconnected or token expired. Please reconnect in Social Accounts.`,
       latencyMs: Date.now() - startTime,
       isSimulated: false,
       platform,
+      details: {
+        retryable: false,
+        isTokenExpired: account.status === "EXPIRED",
+      },
     };
   }
 
   // STRICT SAFETY: If mode is LIVE, demo accounts are rejected.
   if (mode === "LIVE") {
-    if (account.isDemo && platform.toUpperCase() !== "TELEGRAM") {
+    if (account.isDemo) {
       return {
         success: false,
         errorMessage: `Demo account @${account.accountHandle} cannot be used for live publishing.`,
         latencyMs: Date.now() - startTime,
         isSimulated: false,
         platform,
+        details: { retryable: false },
       };
     }
 
-    if (!account.credential?.accessToken && platform.toUpperCase() !== "TELEGRAM") {
+    const normalizedPlatform = platform.toUpperCase();
+    const resolvedAuthProvider = (account.authProvider || account.credential?.authProvider || undefined) as
+      | InstagramAuthProvider
+      | undefined;
+    const isInstagramLogin = resolvedAuthProvider === "INSTAGRAM_LOGIN";
+    const hasInstagramEnvCredentials =
+      normalizedPlatform === "INSTAGRAM" &&
+      !isInstagramLogin &&
+      Boolean(process.env.INSTAGRAM_ACCESS_TOKEN && (account.externalId || process.env.INSTAGRAM_USER_ID));
+    const hasTelegramConfig =
+      normalizedPlatform === "TELEGRAM" &&
+      (Boolean(account.credential?.accessToken) ||
+        Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHANNEL_ID));
+    const hasFacebookCredentials =
+      normalizedPlatform === "FACEBOOK" &&
+      Boolean(account.credential?.accessToken && account.externalId);
+    const hasLinkedInCredentials =
+      normalizedPlatform === "LINKEDIN" &&
+      Boolean(account.credential?.accessToken && account.externalId);
+    if (!account.credential?.accessToken && !hasInstagramEnvCredentials && !hasTelegramConfig && !hasFacebookCredentials && !hasLinkedInCredentials) {
       return {
         success: false,
         errorMessage: `Social account @${account.accountHandle} is missing an access token for live publishing.`,
         latencyMs: Date.now() - startTime,
         isSimulated: false,
         platform,
+        details: { retryable: false },
       };
     }
 
     // Real Integration Handler when live OAuth tokens exist
     try {
-      switch (platform.toUpperCase()) {
-        case "TELEGRAM": {
-          const { publishToTelegram } = await import("./telegram");
-          return await publishToTelegram({
+      switch (normalizedPlatform) {
+        case "X":
+          if (mediaUrls.length > 0) {
+            return {
+              success: false,
+              errorMessage: "Live X publishing currently supports text-only posts. Remove media or use a demo account.",
+              latencyMs: Date.now() - startTime,
+              isSimulated: false,
+              platform,
+              details: { retryable: false },
+            };
+          }
+          return await publishToX({
+            accessToken: account.credential?.accessToken || "",
             caption,
             mediaUrls,
             startTime,
           });
+
+        case "LINKEDIN": {
+          const { publishToLinkedIn } = await import("./linkedin");
+          const publication = await publishToLinkedIn({
+            accessToken: account.credential?.accessToken || "",
+            authorUrn: account.externalId || "",
+            caption: [caption, options.hashtags].filter(Boolean).join("\n\n"),
+            title,
+            mediaUrls,
+          }, fetchImpl);
+          return {
+            success: true,
+            externalId: publication.postId,
+            latencyMs: Date.now() - startTime,
+            isSimulated: false,
+            platform,
+            details: {
+              authorUrn: publication.authorUrn,
+              mediaCount: publication.mediaCount,
+              authProvider: resolvedAuthProvider || "LINKEDIN_OAUTH",
+            },
+          };
         }
 
-        case "X":
-          return await publishToX({
-            accessToken: account.credential!.accessToken,
-            caption,
-            mediaUrls,
-            startTime,
-          });
-
-        case "LINKEDIN":
-          return await publishToLinkedIn({
-            accessToken: account.credential!.accessToken,
-            caption,
-            mediaUrls,
-            startTime,
-          });
-
         case "FACEBOOK":
-        case "INSTAGRAM":
           return await publishToMeta({
-            accessToken: account.credential!.accessToken,
-            platform: platform.toUpperCase(),
+            accessToken: account.credential?.accessToken || "",
+            pageId: account.externalId || undefined,
+            platform: normalizedPlatform,
+            title,
             caption,
             mediaUrls,
             startTime,
+            fetchImpl,
           });
+
+        case "INSTAGRAM": {
+          if (mediaUrls.length !== 1) {
+            return {
+              success: false,
+              errorMessage: "Instagram live publishing currently supports one JPEG/PNG image or one MP4/MOV video per post.",
+              latencyMs: Date.now() - startTime,
+              isSimulated: false,
+              platform,
+              details: { retryable: false },
+            };
+          }
+          const { publishInstagramImage, publishInstagramVideo } = await import("./instagram");
+          const accessToken = isInstagramLogin
+            ? account.credential?.accessToken
+            : account.credential?.accessToken || process.env.INSTAGRAM_ACCESS_TOKEN;
+          const instagramUserId = isInstagramLogin
+            ? account.externalId
+            : account.externalId || process.env.INSTAGRAM_USER_ID;
+
+          let effectiveAuthProvider: InstagramAuthProvider | undefined =
+            resolvedAuthProvider === "INSTAGRAM_LOGIN" || resolvedAuthProvider === "FACEBOOK_LOGIN"
+              ? resolvedAuthProvider
+              : undefined;
+          if (!effectiveAuthProvider) {
+            const envMethod = process.env.INSTAGRAM_AUTH_METHOD?.trim().toUpperCase();
+            if (accessToken?.trim().startsWith("IGA")) {
+              effectiveAuthProvider = "INSTAGRAM_LOGIN";
+            } else if (!account.credential?.accessToken) {
+              if (envMethod === "INSTAGRAM_LOGIN" || process.env.INSTAGRAM_GRAPH_API_HOST?.includes("graph.instagram.com")) {
+                effectiveAuthProvider = "INSTAGRAM_LOGIN";
+              } else if (envMethod === "FACEBOOK_LOGIN") {
+                effectiveAuthProvider = "FACEBOOK_LOGIN";
+              }
+            }
+          }
+
+          const targetUrl = mediaUrls[0];
+          const isVideo = isVideoMediaUrl(targetUrl);
+          const igPayload = {
+            accessToken: accessToken || "",
+            instagramUserId: instagramUserId || "",
+            caption: [caption, options.hashtags].filter(Boolean).join("\n\n"),
+            mediaUrl: targetUrl,
+            authProvider: effectiveAuthProvider,
+          };
+          const publication = isVideo
+            ? await publishInstagramVideo(igPayload, fetchImpl)
+            : await publishInstagramImage(igPayload, fetchImpl);
+          return {
+            success: true,
+            externalId: publication.id,
+            latencyMs: Date.now() - startTime,
+            isSimulated: false,
+            platform,
+            details: {
+              containerId: publication.containerId,
+              authProvider: effectiveAuthProvider || "FACEBOOK_LOGIN",
+              mediaType: isVideo ? "REELS" : "IMAGE",
+            },
+          };
+        }
+
+        case "TELEGRAM": {
+          const { publishToTelegram } = await import("./telegram");
+          const result = await publishToTelegram({
+            caption,
+            mediaUrls,
+            userId: options.userId,
+            postId: options.postId,
+            fetchImpl,
+          });
+          return {
+            ...result,
+            latencyMs: Date.now() - startTime,
+          };
+        }
 
         default:
           return {
@@ -234,15 +275,38 @@ export async function publishToPlatform(options: {
             latencyMs: Date.now() - startTime,
             isSimulated: false,
             platform,
+            details: { retryable: false },
           };
       }
     } catch (err: any) {
+      const outcomeUnknown = Boolean(err?.outcomeUnknown);
+      const isTokenExpired = Boolean(err?.isTokenExpired);
+      const retryable =
+        !outcomeUnknown &&
+        !isTokenExpired &&
+        (err?.retryable !== undefined
+          ? err.retryable === true
+          : err?.status === 429 || err?.status >= 500 || err?.name === "TypeError");
       return {
         success: false,
         errorMessage: err.message || "Unknown error occurred while contacting platform API.",
         latencyMs: Date.now() - startTime,
         isSimulated: false,
         platform,
+        details:
+          outcomeUnknown ||
+            isTokenExpired ||
+            err?.retryable !== undefined ||
+            err?.status !== undefined ||
+            err?.name === "TypeError" ||
+            err?.containerId
+            ? {
+              outcomeUnknown,
+              retryable,
+              ...(isTokenExpired ? { isTokenExpired: true } : {}),
+              ...(err?.containerId ? { containerId: err.containerId } : {}),
+            }
+            : undefined,
       };
     }
   }
@@ -291,13 +355,25 @@ async function publishToX(opts: {
       latencyMs,
       isSimulated: false,
       platform: "X",
+      details: { retryable: res.status === 429 || res.status >= 500 },
     };
   }
 
   const data = await res.json();
+  const externalId = data.data?.id;
+  if (typeof externalId !== "string" || !externalId) {
+    return {
+      success: false,
+      errorMessage: "X returned success without a post ID. Check the X developer app response before retrying.",
+      latencyMs,
+      isSimulated: false,
+      platform: "X",
+      details: { retryable: false, outcomeUnknown: true },
+    };
+  }
   return {
     success: true,
-    externalId: data.data?.id,
+    externalId,
     latencyMs,
     isSimulated: false,
     platform: "X",
@@ -305,135 +381,76 @@ async function publishToX(opts: {
   };
 }
 
-async function publishToLinkedIn(opts: {
-  accessToken: string;
-  caption: string;
-  mediaUrls: string[];
-  startTime: number;
-}): Promise<PublishResult> {
-  const res = await fetch("https://api.linkedin.com/v2/ugcPosts", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${opts.accessToken}`,
-      "X-Restli-Protocol-Version": "2.0.0",
-    },
-    body: JSON.stringify({
-      author: "urn:li:person:AUTHORIZED_USER",
-      lifecycleState: "PUBLISHED",
-      specificContent: {
-        "com.linkedin.ugc.ShareContent": {
-          shareCommentary: { text: opts.caption },
-          shareMediaCategory: "NONE",
-        },
-      },
-      visibility: { "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC" },
-    }),
-  });
-
-  const latencyMs = Date.now() - opts.startTime;
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    return {
-      success: false,
-      errorMessage: errorData.message || `LinkedIn API returned status ${res.status}`,
-      latencyMs,
-      isSimulated: false,
-      platform: "LINKEDIN",
-    };
-  }
-
-  const data = await res.json();
-  return {
-    success: true,
-    externalId: data.id,
-    latencyMs,
-    isSimulated: false,
-    platform: "LINKEDIN",
-    details: data,
-  };
-}
-
 async function publishToMeta(opts: {
   accessToken: string;
+  pageId?: string;
   platform: string;
+  title?: string;
   caption: string;
   mediaUrls: string[];
   startTime: number;
+  fetchImpl?: typeof fetch;
 }): Promise<PublishResult> {
-  const latencyMs = Date.now() - opts.startTime;
-  const token = opts.accessToken || process.env.INSTAGRAM_ACCESS_TOKEN;
-  const userId = process.env.INSTAGRAM_USER_ID;
+  // Facebook Pages publishing via the real Graph API adapter
+  try {
+    const { publishToFacebookPage } = await import("./facebook");
 
-  if (opts.platform.toUpperCase() === "INSTAGRAM" && token && userId && opts.mediaUrls.length > 0) {
-    try {
-      const imageUrl = opts.mediaUrls[0];
-      // Step 1: Create media container
-      const containerUrl = new URL(`https://graph.facebook.com/v19.0/${userId}/media`);
-      containerUrl.searchParams.set("image_url", imageUrl);
-      if (opts.caption) {
-        containerUrl.searchParams.set("caption", opts.caption);
-      }
-      containerUrl.searchParams.set("access_token", token);
-
-      const createRes = await fetch(containerUrl.toString(), { method: "POST" });
-      const createData = await createRes.json();
-
-      if (!createRes.ok || !createData.id) {
-        return {
-          success: false,
-          errorMessage: createData.error?.message || "Instagram API container creation failed",
-          latencyMs: Date.now() - opts.startTime,
-          isSimulated: false,
-          platform: "INSTAGRAM",
-          details: createData,
-        };
-      }
-
-      // Step 2: Publish media container
-      const publishUrl = new URL(`https://graph.facebook.com/v19.0/${userId}/media_publish`);
-      publishUrl.searchParams.set("creation_id", createData.id);
-      publishUrl.searchParams.set("access_token", token);
-
-      const pubRes = await fetch(publishUrl.toString(), { method: "POST" });
-      const pubData = await pubRes.json();
-
-      if (!pubRes.ok || !pubData.id) {
-        return {
-          success: false,
-          errorMessage: pubData.error?.message || "Instagram API publish failed",
-          latencyMs: Date.now() - opts.startTime,
-          isSimulated: false,
-          platform: "INSTAGRAM",
-          details: pubData,
-        };
-      }
-
-      return {
-        success: true,
-        externalId: pubData.id,
-        latencyMs: Date.now() - opts.startTime,
-        isSimulated: false,
-        platform: "INSTAGRAM",
-        details: pubData,
-      };
-    } catch (err: any) {
+    // Multi-media is not supported yet; reject cleanly
+    if (opts.mediaUrls.length > 1) {
       return {
         success: false,
-        errorMessage: err.message || "Failed to reach Instagram Graph API",
+        errorMessage:
+          "Facebook live publishing currently supports one image or video per post, or text-only. Select a single media file or remove attachments and retry.",
         latencyMs: Date.now() - opts.startTime,
         isSimulated: false,
-        platform: "INSTAGRAM",
+        platform: opts.platform,
+        details: { retryable: false },
       };
     }
-  }
 
-  // Fallback / simulated response for Meta
-  return {
-    success: true,
-    externalId: `meta_${Date.now()}_published`,
-    latencyMs,
-    isSimulated: false,
-    platform: opts.platform,
-  };
+    const singleMedia = opts.mediaUrls.length === 1 ? opts.mediaUrls[0] : undefined;
+    const isVideo = singleMedia ? isVideoMediaUrl(singleMedia) : false;
+
+    const result = await publishToFacebookPage({
+      pageAccessToken: opts.accessToken,
+      pageId: opts.pageId || "",
+      message: opts.caption,
+      imageUrl: singleMedia && !isVideo ? singleMedia : undefined,
+      videoUrl: singleMedia && isVideo ? singleMedia : undefined,
+      videoTitle: opts.title,
+    }, opts.fetchImpl);
+
+    return {
+      success: true,
+      externalId: result.postId,
+      latencyMs: Date.now() - opts.startTime,
+      isSimulated: false,
+      platform: opts.platform,
+      details: {
+        ...(result.photoId ? { photoId: result.photoId } : {}),
+        ...(result.videoId ? { videoId: result.videoId } : {}),
+      },
+    };
+  } catch (err: any) {
+    const outcomeUnknown = Boolean(err?.outcomeUnknown);
+    const isTokenExpired = Boolean(err?.isTokenExpired);
+    const retryable =
+      !outcomeUnknown &&
+      !isTokenExpired &&
+      (err?.retryable !== undefined
+        ? err.retryable === true
+        : err?.status === 429 || err?.status >= 500 || err?.name === "TypeError");
+    return {
+      success: false,
+      errorMessage: err.message || "Unknown error occurred while contacting the Facebook API.",
+      latencyMs: Date.now() - opts.startTime,
+      isSimulated: false,
+      platform: opts.platform,
+      details: {
+        outcomeUnknown,
+        retryable,
+        ...(isTokenExpired ? { isTokenExpired: true } : {}),
+      },
+    };
+  }
 }

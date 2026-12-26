@@ -196,6 +196,10 @@ describe("Live and Demo AI Text Generation End-to-End Tests", () => {
         mode: "LIVE",
       })
     ).rejects.toThrow(/AI_TEXT_API_KEY/);
+
+    process.env.AI_TEXT_PROVIDER = "openrouter";
+    await expect(generateContent({ topic: "Coffee Specials", platforms: ["INSTAGRAM"], contentType: "Post", mode: "LIVE" }))
+      .rejects.toThrow(/AI_TEXT_API_KEY/);
   });
 
   // 4. Provider failures do not return fake successful results
